@@ -1,0 +1,578 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Penny — Offline-First Personal Finance App</title>
+  <meta
+    name="description"
+    content="Take control of your money with Penny — a beautiful, 100% offline-first, open-source personal finance app for Android and iOS. Download the APK."
+  />
+  <link rel="icon" type="image/png" href="./assets/icon.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <!-- Sticky Navigation -->
+  <header class="navbar">
+    <div class="container nav-inner">
+      <a href="#top" class="brand">
+        <img src="./assets/icon.png" alt="Penny app icon" class="brand-icon" />
+        <span class="brand-name">Penny</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Primary navigation">
+        <a href="#features">Features</a>
+        <a href="#preview">Preview</a>
+        <a href="#privacy">Privacy</a>
+        <a href="#download">Download</a>
+        <a href="#faq">FAQ</a>
+      </nav>
+
+      <div class="nav-actions">
+        <a href="#download" class="btn btn-primary btn-sm">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+            <polyline points="7 10 12 15 17 10" />
+            <line x1="12" y1="15" x2="12" y2="3" />
+          </svg>
+          Get Penny
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- Hero Section -->
+    <section class="hero">
+      <div class="hero-glow" aria-hidden="true"></div>
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <div class="eyebrow">
+            <span class="eyebrow-dot"></span>
+            100% Offline-First · Open Source MIT · Android &amp; iOS
+          </div>
+
+          <h1 class="hero-title">
+            Take control of your money.<br />
+            <span class="accent">Own your privacy.</span>
+          </h1>
+
+          <p class="hero-subtitle">
+            Understand your spending and build better financial habits with a fast, minimalist finance tracker backed by on-device SQLite — no bank logins, no cloud accounts, no trackers.
+          </p>
+
+          <div class="hero-ctas">
+            <button type="button" class="btn btn-primary btn-lg js-download-apk">
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <polyline points="7 10 12 15 17 10" />
+                <line x1="12" y1="15" x2="12" y2="3" />
+              </svg>
+              Download APK (Android)
+            </button>
+            <button type="button" class="btn btn-secondary btn-lg js-download-ipa">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="6" y="2" width="12" height="20" rx="3" />
+                <line x1="12" y1="18" x2="12.01" y2="18" />
+              </svg>
+              Download IPA (iPhone)
+            </button>
+          </div>
+
+          <div class="status-row">
+            <span class="apk-status-pill" id="apkStatusPill">Checking APK…</span>
+            <span class="apk-status-pill" id="ipaStatusPill">Checking IPA…</span>
+          </div>
+          <p class="version-meta" id="versionMeta" style="margin-top:-12px;margin-bottom:20px;">v1.0.0 · Android 8.0+ &amp; iOS 15.1+</p>
+
+          <ul class="trust-list">
+            <li>Local SQLite DB</li>
+            <li>42 Bank &amp; E-Wallet Logos</li>
+            <li>Dark &amp; Light Mode</li>
+            <li>Profile Photo</li>
+          </ul>
+        </div>
+
+        <!-- 3-Screen Interactive Mobile Showcase -->
+        <div class="showcase" id="preview">
+          <div class="showcase-tabs" role="tablist" aria-label="App screen preview">
+            <button type="button" class="showcase-tab active" data-screen="home">Dashboard</button>
+            <button type="button" class="showcase-tab" data-screen="categories">Categories</button>
+            <button type="button" class="showcase-tab" data-screen="monthly">Monthly</button>
+          </div>
+
+          <div class="phones-stage">
+            <!-- Phone 1: Home Dashboard -->
+            <div class="phone phone-left active" data-phone="home">
+              <div class="phone-notch"></div>
+              <div class="phone-header">
+                <div class="p-user">
+                  <div class="p-avatar">A</div>
+                  <div>
+                    <div class="p-greet">Hello, Alex</div>
+                    <div class="p-month">December 2026</div>
+                  </div>
+                </div>
+                <div class="p-icons">
+                  <span class="p-icon-btn"></span>
+                  <span class="p-icon-btn"></span>
+                </div>
+              </div>
+
+              <div class="p-hero-card">
+                <div class="p-hero-label">Total Balance</div>
+                <div class="p-hero-amount">₱48,540.60</div>
+                <div class="p-delta-pill">↗ ₱12,300 this month</div>
+                <div class="p-metrics">
+                  <div class="p-metric">
+                    <span class="p-dot green">↓</span>
+                    <div>
+                      <strong>+₱35,000</strong>
+                      <small>Income</small>
+                    </div>
+                  </div>
+                  <div class="p-metric">
+                    <span class="p-dot coral">↑</span>
+                    <div>
+                      <strong>-₱22,700</strong>
+                      <small>Expenses</small>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="p-wallets">
+                <div class="p-wallet">
+                  <small>Cash Wallet</small>
+                  <strong>₱8,340</strong>
+                  <span>Manual record</span>
+                </div>
+                <div class="p-wallet">
+                  <small>Savings</small>
+                  <strong>₱40,200</strong>
+                  <span>Manual record</span>
+                </div>
+              </div>
+
+              <div class="p-txn-head">
+                <span>Transactions</span>
+                <small>Today</small>
+              </div>
+              <div class="p-txn">
+                <span class="p-txn-dot orange"></span>
+                <div class="p-txn-copy"><strong>Groceries</strong><small>Food · Cash</small></div>
+                <span class="coral">-₱1,250</span>
+              </div>
+              <div class="p-txn">
+                <span class="p-txn-dot blue"></span>
+                <div class="p-txn-copy"><strong>Ride Share</strong><small>Transport</small></div>
+                <span class="coral">-₱280</span>
+              </div>
+
+              <div class="p-tabbar">
+                <span class="tb-active"></span>
+                <span class="tb-dot"></span>
+                <span class="tb-dot"></span>
+                <span class="tb-plus">+</span>
+              </div>
+            </div>
+
+            <!-- Phone 2: Categories Donut -->
+            <div class="phone phone-center" data-phone="categories">
+              <div class="phone-notch"></div>
+              <div class="phone-top-title">
+                <span class="p-icon-btn"></span>
+                <strong>Statistics</strong>
+                <span class="p-icon-btn"></span>
+              </div>
+              <div class="p-segment">
+                <span class="active">Categories</span>
+                <span>Monthly</span>
+              </div>
+
+              <div class="p-donut-wrap">
+                <svg viewBox="0 0 180 180" class="p-donut" aria-hidden="true">
+                  <circle cx="90" cy="90" r="80" fill="none" stroke="rgba(165,176,200,0.22)" stroke-width="5" stroke-dasharray="2 5.2" />
+                  <circle cx="90" cy="90" r="64" fill="none" stroke="#28A7E0" stroke-width="11" stroke-dasharray="144 402" stroke-dashoffset="0" transform="rotate(-90 90 90)" />
+                  <circle cx="90" cy="90" r="64" fill="none" stroke="#CE82CD" stroke-width="11" stroke-dasharray="104 402" stroke-dashoffset="-148" transform="rotate(-90 90 90)" />
+                  <circle cx="90" cy="90" r="64" fill="none" stroke="#FF984B" stroke-width="11" stroke-dasharray="88 402" stroke-dashoffset="-256" transform="rotate(-90 90 90)" />
+                  <circle cx="90" cy="90" r="64" fill="none" stroke="#FFF65C" stroke-width="11" stroke-dasharray="58 402" stroke-dashoffset="-348" transform="rotate(-90 90 90)" />
+                </svg>
+                <div class="p-donut-center">
+                  <strong>₱22,700</strong>
+                  <small>Dec 2026</small>
+                </div>
+              </div>
+
+              <div class="p-cat-grid">
+                <div class="p-cat-card">
+                  <small class="c-blue">Rent</small>
+                  <strong>-₱8,500</strong>
+                  <span>37%</span>
+                </div>
+                <div class="p-cat-card">
+                  <small class="c-purple">Education</small>
+                  <strong>-₱5,900</strong>
+                  <span>26%</span>
+                </div>
+                <div class="p-cat-card">
+                  <small class="c-orange">Transport</small>
+                  <strong>-₱4,800</strong>
+                  <span>21%</span>
+                </div>
+                <div class="p-cat-card">
+                  <small class="c-yellow">Shopping</small>
+                  <strong>-₱3,500</strong>
+                  <span>16%</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Phone 3: Monthly Spending -->
+            <div class="phone phone-right" data-phone="monthly">
+              <div class="phone-notch"></div>
+              <div class="phone-top-title">
+                <span class="p-icon-btn"></span>
+                <strong>Statistics</strong>
+                <span class="p-icon-btn"></span>
+              </div>
+              <div class="p-segment">
+                <span>Categories</span>
+                <span class="active">Monthly</span>
+              </div>
+
+              <div class="p-analytics-card">
+                <small class="muted">Avg. monthly expenses</small>
+                <div class="p-stat-val">₱22,700</div>
+                <small class="green-text">↘ ₱1,850 less than last month</small>
+
+                <svg viewBox="0 0 220 96" class="p-linechart" aria-hidden="true">
+                  <line x1="0" y1="20" x2="220" y2="20" stroke="rgba(165,176,200,0.14)" stroke-dasharray="3 3" />
+                  <line x1="0" y1="50" x2="220" y2="50" stroke="rgba(165,176,200,0.14)" stroke-dasharray="3 3" />
+                  <line x1="0" y1="80" x2="220" y2="80" stroke="rgba(165,176,200,0.14)" stroke-dasharray="3 3" />
+                  <polyline fill="none" stroke="#28A7E0" stroke-width="2.6" points="6,64 46,50 86,56 126,32 166,26 212,18" />
+                  <polyline fill="none" stroke="#F16E86" stroke-width="2.6" points="6,74 46,66 86,62 126,56 166,60 212,48" />
+                  <circle cx="126" cy="32" r="4" fill="#28A7E0" />
+                  <circle cx="126" cy="56" r="4" fill="#F16E86" />
+                </svg>
+
+                <div class="p-ranges">
+                  <span>7D</span><span>1M</span><span>3M</span><span class="active">6M</span><span>1Y</span>
+                </div>
+              </div>
+
+              <div class="p-insights">
+                <div class="p-insight">Income peaked in Dec at ₱35k</div>
+                <div class="p-insight">Average monthly savings ₱12.3k</div>
+              </div>
+
+              <div class="p-tabbar">
+                <span class="tb-dot"></span>
+                <span class="tb-active"></span>
+                <span class="tb-dot"></span>
+                <span class="tb-plus">+</span>
+              </div>
+            </div>
+          </div>
+          <p class="showcase-note">Illustrative interface preview. Fresh installs start empty with zero fake demo transactions.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Features Section -->
+    <section class="section" id="features">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-tag">Built for everyday clarity</span>
+          <h2>Everything you need to track your finances — completely offline</h2>
+          <p>Designed with a crisp dark-navy and bright-yellow interface that stays fast, private, and readable on every phone size.</p>
+        </div>
+
+        <div class="bento-grid">
+          <article class="feature-card">
+            <div class="f-icon f-yellow">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/></svg>
+            </div>
+            <h3>Offline-First SQLite</h3>
+            <p>All wallets, transactions, budgets, and categories live inside a local SQLite database with exact integer minor-unit math — zero floating-point drift.</p>
+          </article>
+
+          <article class="feature-card">
+            <div class="f-icon f-blue">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12V7H5a2 2 0 0 1 0-4h14v4"/><path d="M3 5v14a2 2 0 0 0 2 2h16v-5"/><path d="M18 12a2 2 0 0 0 0 4h4v-4Z"/></svg>
+            </div>
+            <h3>Multi-Wallet with Real Logos</h3>
+            <p>Track Cash, Savings, and 42 Philippine &amp; Global Banks and E-Wallets (BDO, BPI, GCash, Maya, SeaBank, GoTyme, PayPal &amp; more) with their exact bundled offline logos.</p>
+          </article>
+
+          <article class="feature-card">
+            <div class="f-icon f-purple">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21.21 15.89A10 10 0 1 1 8 2.83"/><path d="M22 12A10 10 0 0 0 12 2v10z"/></svg>
+            </div>
+            <h3>Category &amp; Trend Charts</h3>
+            <p>GPU-accelerated Victory Native Skia donut and dual-series line charts with 7D, 1M, 3M, 6M, 1Y, and Custom date filters plus real computed insights.</p>
+          </article>
+
+          <article class="feature-card">
+            <div class="f-icon f-green">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></svg>
+            </div>
+            <h3>Smart Monthly Budgets</h3>
+            <p>Set category limits with live utilization bars and optional local notifications when spending reaches 80% or 100% — no remote server needed.</p>
+          </article>
+
+          <article class="feature-card">
+            <div class="f-icon f-orange">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            </div>
+            <h3>CSV &amp; JSON Portability</h3>
+            <p>Export RFC-4180 CSV reports for spreadsheets or full JSON backups. Restore safely with schema validation, duplicate checks, and merge or replace modes.</p>
+          </article>
+
+          <article class="feature-card">
+            <div class="f-icon f-coral">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+            </div>
+            <h3>Profile Photo, Themes &amp; Lock</h3>
+            <p>Add a local profile picture from gallery or camera, switch between Deep Navy (default), OLED Navy, and Light Mode, and protect entry with Face ID or Fingerprint.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Download APK Section -->
+    <section class="section download-section" id="download">
+      <div class="container">
+        <div class="download-card">
+          <div class="download-left">
+            <span class="section-tag">Direct Install</span>
+            <h2>Download Penny for Android &amp; iPhone</h2>
+            <p>
+              Install the signed Android APK directly, or sideload the free unsigned iPhone IPA via AltStore, SideStore, or Sideloadly — no paid store account required.
+            </p>
+
+            <div class="download-actions">
+              <button type="button" class="btn btn-primary btn-lg js-download-apk">
+                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                  <polyline points="7 10 12 15 17 10" />
+                  <line x1="12" y1="15" x2="12" y2="3" />
+                </svg>
+                <span id="downloadBtnText">Download Penny v1.0.0 APK</span>
+              </button>
+              <button type="button" class="btn btn-secondary btn-lg js-download-ipa">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="6" y="2" width="12" height="20" rx="3" />
+                  <line x1="12" y1="18" x2="12.01" y2="18" />
+                </svg>
+                <span id="downloadIpaBtnText">Download IPA (iPhone)</span>
+              </button>
+            </div>
+
+            <div class="specs-grid">
+              <div><small>Version</small><strong id="specVersion">1.0.0</strong></div>
+              <div><small>Supported OS</small><strong id="specMinOs">Android 8.0+ / iOS 15.1+</strong></div>
+              <div><small>Package ID</small><strong id="specPkg">com.pennyfinance.app</strong></div>
+              <div><small>License</small><strong>MIT Open Source</strong></div>
+            </div>
+
+            <div class="checksum-box" id="checksumBox" hidden>
+              <small>Android APK SHA-256</small>
+              <code id="checksumVal"></code>
+            </div>
+
+            <div class="checksum-box" id="ipaChecksumBox" hidden>
+              <small>iPhone IPA SHA-256</small>
+              <code id="ipaChecksumVal"></code>
+            </div>
+          </div>
+
+          <div class="download-right">
+            <div class="install-tabs" role="tablist">
+              <button type="button" class="install-tab active" data-guide="android">Android APK</button>
+              <button type="button" class="install-tab" data-guide="ios">iPhone (iOS)</button>
+            </div>
+
+            <div class="guide-panel active" data-guide-panel="android">
+              <ol class="steps-list">
+                <li>
+                  <span>1</span>
+                  <div>
+                    <strong>Download the APK file</strong>
+                    <p>Tap <em>Download Penny APK</em> above to save <code>penny-v1.0.0.apk</code> to your phone.</p>
+                  </div>
+                </li>
+                <li>
+                  <span>2</span>
+                  <div>
+                    <strong>Allow app installation</strong>
+                    <p>Open the file and enable <em>Install unknown apps</em> for your browser or file manager when Android prompts.</p>
+                  </div>
+                </li>
+                <li>
+                  <span>3</span>
+                  <div>
+                    <strong>Start tracking offline</strong>
+                    <p>Launch Penny, pick your currency and optional profile photo, create your first wallet, and you’re ready.</p>
+                  </div>
+                </li>
+              </ol>
+            </div>
+
+            <div class="guide-panel" data-guide-panel="ios">
+              <ol class="steps-list">
+                <li>
+                  <span>1</span>
+                  <div>
+                    <strong>Download the unsigned .ipa</strong>
+                    <p>Save <code>penny-v1.0.0.ipa</code> (built free via GitHub Actions macOS runner — no paid Apple Developer account needed).</p>
+                  </div>
+                </li>
+                <li>
+                  <span>2</span>
+                  <div>
+                    <strong>Sideload with a free Apple ID</strong>
+                    <p>Open <strong>AltStore</strong>, <strong>SideStore</strong>, or <strong>Sideloadly</strong> on your PC/Mac or iPhone to sign and install <code>penny-v1.0.0.ipa</code> for free.</p>
+                  </div>
+                </li>
+                <li>
+                  <span>3</span>
+                  <div>
+                    <strong>Trust the developer profile</strong>
+                    <p>On iPhone, go to <em>Settings → General → VPN &amp; Device Management</em>, trust your Apple ID, and launch Penny! (Refresh every 7 days on free Apple IDs.)</p>
+                  </div>
+                </li>
+              </ol>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Privacy Section -->
+    <section class="section" id="privacy">
+      <div class="container">
+        <div class="privacy-card">
+          <div>
+            <span class="section-tag">Transparent Security Model</span>
+            <h2>Your financial records never leave your phone</h2>
+            <p>
+              Penny is intentionally built without cloud servers, ads, analytics, or bank credentials. We are also transparent about how local storage works:
+            </p>
+          </div>
+          <ul class="privacy-list">
+            <li><strong>On-device SQLite</strong> — All data stays in <code>penny.db</code> inside the app’s private storage.</li>
+            <li><strong>Biometric entry gate</strong> — Face ID / Fingerprint locks the app UI; it does not encrypt the underlying SQLite file itself.</li>
+            <li><strong>Plaintext backups</strong> — Exported CSV and JSON files are unencrypted so you can inspect them anytime; store backups safely.</li>
+            <li><strong>Open-source MIT</strong> — Anyone can audit the code, submit improvements, or self-build the APK.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- FAQ Section -->
+    <section class="section" id="faq">
+      <div class="container faq-container">
+        <div class="section-head">
+          <span class="section-tag">FAQ</span>
+          <h2>Frequently asked questions</h2>
+        </div>
+
+        <div class="faq-list">
+          <details class="faq-item" open>
+            <summary>Does Penny require internet access or an account?</summary>
+            <p>No. Every feature — recording transactions, budgets, charts, search, reports, profile photo, and exports — works completely offline with zero sign-up.</p>
+          </details>
+          <details class="faq-item">
+            <summary>Where is my profile picture stored?</summary>
+            <p>Your chosen or photographed avatar is copied directly into Penny’s private on-device document directory and referenced in local SQLite. It is never uploaded anywhere.</p>
+          </details>
+          <details class="faq-item">
+            <summary>Does Penny support Philippine Peso (₱) and other currencies?</summary>
+            <p>Yes. PHP (₱) is the default, alongside USD, EUR, GBP, JPY, SGD, AUD, CAD, KRW, and INR. Switching display currency never alters or converts your stored amounts.</p>
+          </details>
+          <details class="faq-item">
+            <summary>Why does the iPhone IPA need AltStore, SideStore, or Sideloadly?</summary>
+            <p>Apple only allows direct 1-tap iPhone installs for apps signed with a paid Apple Developer account ($99/year). To keep Penny <strong>100% free ($0 cost)</strong>, our included GitHub Actions macOS workflow builds an unsigned <code>.ipa</code> that anyone can sign and install on their iPhone with a free Apple ID via AltStore, SideStore, or Sideloadly.</p>
+          </details>
+          <details class="faq-item">
+            <summary>How do I build the APK from source?</summary>
+            <p>Run <code>npm run build:apk</code> (which runs <code>npx eas-cli@latest build --platform android --profile preview</code>) to generate an installable Android APK using EAS Build.</p>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <div class="brand">
+        <img src="./assets/icon.png" alt="Penny" class="brand-icon" />
+        <span class="brand-name">Penny</span>
+      </div>
+      <p class="footer-note">Open-source MIT license · Offline-first personal finance for Android &amp; iOS.</p>
+      <div class="footer-links">
+        <a href="#features">Features</a>
+        <a href="#privacy">Privacy</a>
+        <a href="#download">Download APK</a>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Modal shown only when no APK binary has been attached yet -->
+  <div class="modal-backdrop" id="apkModal" hidden role="dialog" aria-modal="true" aria-labelledby="apkModalTitle">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="apkModalTitle">Build &amp; Attach Your Android APK</h3>
+        <button type="button" class="modal-close" id="closeApkModal" aria-label="Close modal">×</button>
+      </div>
+      <p class="modal-body">
+        No compiled APK file is currently attached at <code>landing/downloads/penny-v1.0.0.apk</code> (and no external release URL is set in <code>landing/config.js</code>).
+      </p>
+      <p class="modal-body">
+        To produce a real, installable Android APK from this project using EAS Build (no Android Studio required), run:
+      </p>
+      <div class="code-block">
+        <code id="buildCmdText">npx eas-cli@latest build --platform android --profile preview</code>
+        <button type="button" class="btn btn-primary btn-sm" id="copyBuildCmd">Copy</button>
+      </div>
+      <p class="modal-body modal-hint">
+        After downloading the built APK from EAS, place it at <code>landing/downloads/penny-v1.0.0.apk</code> or paste the GitHub Releases link into <code>APK_EXTERNAL_URL</code> in <code>landing/config.js</code>.
+      </p>
+    </div>
+  </div>
+
+  <!-- Modal shown only when no IPA binary has been attached yet -->
+  <div class="modal-backdrop" id="ipaModal" hidden role="dialog" aria-modal="true" aria-labelledby="ipaModalTitle">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="ipaModalTitle">Free iPhone IPA Build Guide ($0 Cost)</h3>
+        <button type="button" class="modal-close" id="closeIpaModal" aria-label="Close modal">×</button>
+      </div>
+      <p class="modal-body">
+        No unsigned <code>.ipa</code> file is attached yet at <code>landing/downloads/penny-v1.0.0.ipa</code> (or <code>IPA_EXTERNAL_URL</code> in <code>landing/config.js</code>).
+      </p>
+      <p class="modal-body">
+        Because Apple requires macOS/Xcode to compile an <code>.ipa</code>, Penny includes a ready-to-run <strong>free GitHub Actions workflow</strong> — no Mac and no paid $99/year Apple Developer account required:
+      </p>
+      <ol class="modal-steps">
+        <li>Push this repo to a <strong>public GitHub repository</strong>.</li>
+        <li>Open <strong>Actions → Build Unsigned iOS IPA (Free) → Run workflow</strong> (uses free <code>macos-latest</code>).</li>
+        <li>Download <code>penny-v1.0.0.ipa</code> and place it in <code>landing/downloads/</code> (or paste its GitHub Release link into <code>IPA_EXTERNAL_URL</code>), then redeploy Vercel.</li>
+      </ol>
+      <p class="modal-body modal-hint">
+        Workflow file: <code>.github/workflows/build-ios-ipa.yml</code>. Once attached, iPhone users install it free with AltStore, SideStore, or Sideloadly.
+      </p>
+    </div>
+  </div>
+
+  <script src="./config.js"></script>
+  <script src="./script.js"></script>
+</body>
+</html>

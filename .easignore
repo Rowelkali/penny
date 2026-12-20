@@ -1,0 +1,12 @@
+# Keep EAS Cloud Build archives small and fast
+node_modules/
+.expo/
+.expo-verify-dist/
+.git/
+landing/
+docs/
+coverage/
+src/__tests__/
+*.db
+*.sqlite*
+*.log

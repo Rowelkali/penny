@@ -1,0 +1,51 @@
+# Dependencies
+node_modules/
+
+# Expo
+.expo/
+dist/
+web-build/
+.expo-verify-dist/
+expo-env.d.ts
+.vercel/
+landing/.vercel/
+
+# Native build artifacts
+ios/
+android/
+*.orig.*
+*.jks
+*.p8
+*.p12
+*.key
+*.mobileprovision
+landing/downloads/*.apk
+landing/downloads/*.ipa
+
+# SQLite databases & local exports
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.sqlite-shm
+*.sqlite-wal
+penny-backup-*.json
+penny-transactions-*.csv
+penny-report-*.csv
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Testing & coverage
+coverage/
+
+# OS & editors
+.DS_Store
+Thumbs.db
+*.log
+npm-debug.*
+yarn-debug.*
+yarn-error.*
