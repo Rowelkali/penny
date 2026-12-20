@@ -17,10 +17,10 @@ window.PENNY_CONFIG = {
 
   // iPhone Unsigned IPA (built free on GitHub Actions macos-latest; sideload with AltStore/SideStore/Sideloadly)
   IPA_FILENAME: 'penny-v1.0.0.ipa',
-  IPA_SIZE_LABEL: '',
+  IPA_SIZE_LABEL: '22.2 MB',
   IPA_LOCAL_PATH: './downloads/penny-v1.0.0.ipa',
-  IPA_EXTERNAL_URL: '',
-  IPA_SHA256: '',
+  IPA_EXTERNAL_URL: 'https://github.com/Rowelkali/penny/releases/download/v1.0.0/penny-v1.0.0.ipa',
+  IPA_SHA256: '683cb22e651cbb02f6f9cedf86bf901b5c99ef09620fea6770834979a3b8eda9',
 
   GITHUB_URL: 'https://github.com/Rowelkali/penny',
   BUILD_APK_COMMAND: 'npx eas-cli@latest build --platform android --profile preview',
