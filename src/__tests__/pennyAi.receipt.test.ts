@@ -1,0 +1,342 @@
+import { DEFAULT_CATEGORIES } from '@/constants/categories';
+import { buildManualOcrResult } from '@/services/ai/ocrEngine';
+import { runLocalAiReceiptExtraction } from '@/services/ai/localAiEngine';
+import { validateAndReconcileExtraction } from '@/services/ai/receiptParser';
+import { parseAndValidateAiJson } from '@/services/ai/receiptSchemas';
+import type { Category, Wallet } from '@/types/models';
+
+const TEST_CATEGORIES: Category[] = DEFAULT_CATEGORIES.map((c) => ({
+  ...c,
+  isDefault: true,
+  isArchived: false,
+  createdAt: '2026-01-01T00:00:00Z',
+}));
+
+const TEST_WALLETS: Wallet[] = [
+  {
+    id: 'w_cash',
+    name: 'Cash Wallet',
+    accountType: 'cash',
+    openingBalanceMinor: 0,
+    icon: 'cash-bills',
+    color: '#22C55E',
+    isArchived: false,
+    createdAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-01-01T00:00:00Z',
+  },
+  {
+    id: 'w_gcash',
+    name: 'GCash',
+    accountType: 'ewallet',
+    openingBalanceMinor: 0,
+    icon: 'preset:gcash',
+    color: '#007DFE',
+    isArchived: false,
+    createdAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-01-01T00:00:00Z',
+  },
+  {
+    id: 'w_bpi',
+    name: 'BPI Account',
+    accountType: 'bank',
+    openingBalanceMinor: 0,
+    icon: 'preset:bpi',
+    color: '#B11116',
+    isArchived: false,
+    createdAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-01-01T00:00:00Z',
+  },
+];
+
+function analyze(
+  text: string,
+  opts: {
+    scanMode?: 'auto' | 'expense' | 'income';
+    autoSaveEnabled?: boolean;
+    aiOutput?: Parameters<typeof validateAndReconcileExtraction>[0]['aiOutput'];
+  } = {}
+) {
+  return validateAndReconcileExtraction({
+    aiOutput: opts.aiOutput ?? null,
+    ocr: buildManualOcrResult(text),
+    scanMode: opts.scanMode ?? 'auto',
+    categories: TEST_CATEGORIES,
+    wallets: TEST_WALLETS,
+    defaultCurrency: 'PHP',
+    autoSaveEnabled: opts.autoSaveEnabled ?? false,
+    existingReceipts: [],
+    existingTransactions: [],
+  });
+}
+
+describe('Penny AI — Receipt parsing, Philippine formats, validation & confidence gating', () => {
+  test('parses Philippine supermarket receipt with VAT, cash tendered, and change correctly', () => {
+    const receipt = `
+SM SUPERMARKET MANILA
+VAT REG TIN: 000-123-456-000
+OFFICIAL RECEIPT
+Date: 2026-12-20
+2 x Fresh Milk 1L    95.00    190.00
+Whole Wheat Bread              85.00
+Subtotal                      275.00
+VATable Sales                 245.54
+12% VAT                        29.46
+TOTAL DUE                   ₱ 275.00
+Cash Tendered                 500.00
+Change                        225.00
+`;
+    const res = analyze(receipt, { autoSaveEnabled: true });
+
+    expect(res.merchantName).toContain('SM SUPERMARKET');
+    expect(res.transactionType).toBe('expense');
+    expect(res.transactionTypeUncertain).toBe(false);
+    expect(res.transactionDate).toBe('2026-12-20');
+    expect(res.currencyCode).toBe('PHP');
+    expect(res.totalMinor).toBe(27500); // NOT 50000 tendered, NOT 22500 change!
+    expect(res.tenderedMinor).toBe(50000);
+    expect(res.changeMinor).toBe(22500);
+    expect(res.taxMinor).toBe(2946);
+    expect(res.items.length).toBe(2);
+    expect(res.mathCheckPassed).toBe(true);
+    expect(res.suggestedCategoryName).toBe('Food');
+    expect(res.suggestedWalletId).toBe('w_cash');
+    expect(res.confidence.level).toBe('high');
+    expect(res.confidence.canAutoSave).toBe(true);
+  });
+
+  test('parses restaurant receipt with service charge and SC/PWD discount', () => {
+    const receipt = `
+Jollibee Greenbelt
+Date: Dec 18, 2026
+Chickenjoy Meal              250.00
+Spaghetti Family Pan         350.00
+Subtotal                     600.00
+Service Charge                30.00
+SC/PWD Discount              120.00
+TOTAL DUE                  PHP 510.00
+Cash                         600.00
+Change                        90.00
+`;
+    const res = analyze(receipt);
+
+    expect(res.transactionType).toBe('expense');
+    expect(res.totalMinor).toBe(51000);
+    expect(res.serviceChargeMinor).toBe(3000);
+    expect(res.discountMinor).toBe(12000);
+    expect(res.mathCheckPassed).toBe(true);
+    expect(res.suggestedCategoryName).toBe('Food');
+  });
+
+  test('parses Meralco utility bill as expense & Bills category', () => {
+    const receipt = `
+MERALCO
+Statement of Account
+Billing Period: Nov 2026
+Due Date: 12/28/2026
+Total kWh: 320
+Total Amount Due: ₱ 3,842.75
+`;
+    const res = analyze(receipt);
+
+    expect(res.documentType).toBe('utility_bill');
+    expect(res.transactionType).toBe('expense');
+    expect(res.totalMinor).toBe(384275);
+    expect(res.transactionDate).toBe('2026-12-28');
+    expect(res.suggestedCategoryName).toBe('Bills');
+  });
+
+  test('classifies GCash payment received confirmation as income and selects GCash wallet', () => {
+    const receipt = `
+GCash
+Payment Received
+Received from: Maria Santos
+Date: 2026-12-19
+Amount Received: ₱ 2,500.00
+Ref No. 8932049182
+`;
+    const res = analyze(receipt);
+
+    expect(res.documentType).toBe('income_receipt');
+    expect(res.transactionType).toBe('income');
+    expect(res.transactionTypeUncertain).toBe(false);
+    expect(res.totalMinor).toBe(250000);
+    expect(res.paymentMethod).toBe('GCash');
+    expect(res.suggestedWalletId).toBe('w_gcash');
+  });
+
+  test('classifies store Official Receipt as expense (NOT income just for saying "receipt")', () => {
+    const receipt = `
+Mercury Drug Makati
+OFFICIAL RECEIPT
+Date: 2026-12-14
+Total Due: ₱ 420.00
+Cash Tendered: 500.00
+Change: 80.00
+`;
+    const res = analyze(receipt, { scanMode: 'auto' });
+
+    expect(res.transactionType).toBe('expense');
+    expect(res.suggestedCategoryName).toBe('Health');
+  });
+
+  test('flags standalone ambiguous Sales Invoice as uncertain and blocks auto-save', () => {
+    const receipt = `
+ACME SERVICES
+SALES INVOICE
+Date: 2026-12-20
+TOTAL DUE: ₱ 1,500.00
+`;
+    const res = analyze(receipt, { scanMode: 'auto', autoSaveEnabled: true });
+
+    expect(res.documentType).toBe('invoice');
+    expect(res.transactionTypeUncertain).toBe(true);
+    expect(res.confidence.canAutoSave).toBe(false);
+    expect(res.warnings.some((w) => /expense or income/i.test(w))).toBe(true);
+
+    // Explicit user override resolves ambiguity
+    const forcedIncome = analyze(receipt, { scanMode: 'income', autoSaveEnabled: false });
+    expect(forcedIncome.transactionType).toBe('income');
+    expect(forcedIncome.transactionTypeUncertain).toBe(false);
+  });
+
+  test('warns on missing transaction date and blocks auto-save', () => {
+    const receipt = `
+PUREGOLD SUPERMARKET
+OFFICIAL RECEIPT
+TOTAL DUE: ₱ 310.00
+Cash Tendered: 500.00
+Change: 190.00
+`;
+    const res = analyze(receipt, { autoSaveEnabled: true });
+
+    expect(res.transactionDate).toBeNull();
+    expect(res.missingFields).toContain('transaction_date');
+    expect(res.confidence.canAutoSave).toBe(false);
+  });
+
+  test('warns on missing merchant name', () => {
+    const receipt = `
+OFFICIAL RECEIPT
+Date: 2026-12-20
+TOTAL DUE: ₱ 199.00
+`;
+    const res = analyze(receipt);
+
+    expect(res.merchantName).toBeNull();
+    expect(res.missingFields).toContain('merchant');
+  });
+
+  test('detects multiple competing final totals and warns user', () => {
+    const receipt = `
+TEST STORE
+Date: 2026-12-20
+Amount Due: ₱ 350.00
+Grand Total: ₱ 385.00
+`;
+    const res = analyze(receipt, { autoSaveEnabled: true });
+
+    expect(res.competingTotalsMinor.length).toBe(2);
+    expect(res.warnings.some((w) => /multiple possible totals/i.test(w))).toBe(true);
+    expect(res.confidence.canAutoSave).toBe(false);
+  });
+
+  test('warns on line-item math mismatch without silently overwriting printed final total', () => {
+    const receipt = `
+LOCAL GROCERY
+Date: 2026-12-20
+Coffee Beans                 200.00
+Fresh Eggs                   150.00
+TOTAL DUE                  ₱ 500.00
+Cash Tendered                500.00
+Change                         0.00
+`;
+    const res = analyze(receipt, { autoSaveEnabled: true });
+
+    expect(res.totalMinor).toBe(50000); // Preserves printed final total!
+    expect(res.mathCheckPassed).toBe(false);
+    expect(res.warnings.some((w) => /does not match/i.test(w))).toBe(true);
+    expect(res.confidence.canAutoSave).toBe(false);
+  });
+
+  test('handles garbled/blurry OCR text safely with low confidence', () => {
+    const res = analyze('@@@ ### %%% !! **', { autoSaveEnabled: true });
+
+    expect(res.totalMinor).toBeNull();
+    expect(res.confidence.level).toBe('low');
+    expect(res.confidence.canAutoSave).toBe(false);
+    expect(res.warnings.length).toBeGreaterThan(0);
+  });
+
+  test('validates AI JSON schema strictly via Zod and rejects invalid structures', () => {
+    const validRaw = `\`\`\`json
+{
+  "document_type": "expense_receipt",
+  "merchant": "Example Cafe",
+  "transaction_type": "expense",
+  "transaction_date": "2026-12-21",
+  "currency": "PHP",
+  "subtotal_minor": 15000,
+  "discount_minor": 0,
+  "tax_minor": 0,
+  "total_minor": 15000,
+  "payment_method": "cash",
+  "items": [
+    {
+      "name": "Iced Latte",
+      "quantity": 1,
+      "unit_price_minor": 15000,
+      "total_minor": 15000,
+      "suggested_category": "Food"
+    }
+  ],
+  "suggested_category": "Food",
+  "notes": null,
+  "missing_fields": [],
+  "warnings": []
+}
+\`\`\``;
+    const ok = parseAndValidateAiJson(validRaw);
+    expect(ok.ok).toBe(true);
+    if (ok.ok) {
+      expect(ok.data.total_minor).toBe(15000);
+      expect(ok.data.currency).toBe('PHP');
+    }
+
+    const badJson = parseAndValidateAiJson('not json at all');
+    expect(badJson.ok).toBe(false);
+
+    const negativeAmount = parseAndValidateAiJson(
+      JSON.stringify({ total_minor: -500, currency: 'PHP' })
+    );
+    expect(negativeAmount.ok).toBe(false);
+  });
+
+  test('never auto-saves when autoSaveEnabled is false even with high confidence', () => {
+    const receipt = `
+SM SUPERMARKET
+OFFICIAL RECEIPT
+Date: 2026-12-20
+Bread Loaf                     85.00
+TOTAL DUE                    ₱ 85.00
+Cash Tendered                 100.00
+Change                         15.00
+`;
+    const res = analyze(receipt, { autoSaveEnabled: false });
+
+    expect(res.confidence.level).toBe('high');
+    expect(res.confidence.canAutoSave).toBe(false);
+    expect(res.confidence.blockingReasons[0]).toMatch(/disabled/i);
+  });
+
+  test('falls back cleanly when local ExecuTorch AI runtime is unavailable', async () => {
+    const res = await runLocalAiReceiptExtraction({
+      ocrText: 'Jollibee\nDate: 2026-12-20\nTOTAL DUE ₱ 150.00',
+      scanMode: 'expense',
+      categories: TEST_CATEGORIES,
+      preferredCurrency: 'PHP',
+      activeModelId: 'qwen25-05b-instruct',
+      aiEnabled: true,
+    });
+    expect(res.aiOutput).toBeNull();
+  });
+});

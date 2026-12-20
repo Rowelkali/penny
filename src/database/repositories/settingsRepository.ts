@@ -1,7 +1,14 @@
 import type { DatabaseAdapter } from '@/database/adapter';
 import { DEFAULT_CATEGORIES } from '@/constants/categories';
 import { DEFAULT_CURRENCY_CODE, DEFAULT_LOCALE } from '@/constants/currencies';
-import type { DateFormatOption, Settings, ThemeOption, WeekStartDay } from '@/types/models';
+import type {
+  AiCategoryMode,
+  DateFormatOption,
+  ScanMode,
+  Settings,
+  ThemeOption,
+  WeekStartDay,
+} from '@/types/models';
 
 interface SettingsRow {
   id: number;
@@ -18,6 +25,14 @@ interface SettingsRow {
   spending_reminder_hour: number;
   biometric_lock_enabled: number;
   onboarding_completed: number;
+  ai_enabled?: number;
+  receipt_scanner_enabled?: number;
+  ai_auto_save_enabled?: number;
+  ai_default_scan_mode?: ScanMode;
+  ai_default_category_mode?: AiCategoryMode;
+  ai_retain_receipt_images?: number;
+  ai_wifi_only_download?: number;
+  ai_active_model_id?: string | null;
   updated_at: string;
 }
 
@@ -37,6 +52,14 @@ function mapSettings(row: SettingsRow): Settings {
     spendingReminderHour: row.spending_reminder_hour,
     biometricLockEnabled: row.biometric_lock_enabled === 1,
     onboardingCompleted: row.onboarding_completed === 1,
+    aiEnabled: row.ai_enabled !== 0,
+    receiptScannerEnabled: row.receipt_scanner_enabled !== 0,
+    aiAutoSaveEnabled: row.ai_auto_save_enabled === 1,
+    aiDefaultScanMode: row.ai_default_scan_mode ?? 'auto',
+    aiDefaultCategoryMode: row.ai_default_category_mode ?? 'auto_suggest',
+    aiRetainReceiptImages: row.ai_retain_receipt_images !== 0,
+    aiWifiOnlyDownload: row.ai_wifi_only_download !== 0,
+    aiActiveModelId: row.ai_active_model_id ?? null,
     updatedAt: row.updated_at,
   };
 }
@@ -58,6 +81,14 @@ export const DEFAULT_SETTINGS: Settings = {
   spendingReminderHour: 20,
   biometricLockEnabled: false,
   onboardingCompleted: false,
+  aiEnabled: true,
+  receiptScannerEnabled: true,
+  aiAutoSaveEnabled: false,
+  aiDefaultScanMode: 'auto',
+  aiDefaultCategoryMode: 'auto_suggest',
+  aiRetainReceiptImages: true,
+  aiWifiOnlyDownload: true,
+  aiActiveModelId: null,
   updatedAt: new Date(0).toISOString(),
 };
 
@@ -103,6 +134,14 @@ export const settingsRepository = {
         spending_reminder_hour = ?,
         biometric_lock_enabled = ?,
         onboarding_completed = ?,
+        ai_enabled = ?,
+        receipt_scanner_enabled = ?,
+        ai_auto_save_enabled = ?,
+        ai_default_scan_mode = ?,
+        ai_default_category_mode = ?,
+        ai_retain_receipt_images = ?,
+        ai_wifi_only_download = ?,
+        ai_active_model_id = ?,
         updated_at = ?
        WHERE id = 1`,
       [
@@ -119,6 +158,14 @@ export const settingsRepository = {
         next.spendingReminderHour,
         next.biometricLockEnabled ? 1 : 0,
         next.onboardingCompleted ? 1 : 0,
+        next.aiEnabled ? 1 : 0,
+        next.receiptScannerEnabled ? 1 : 0,
+        next.aiAutoSaveEnabled ? 1 : 0,
+        next.aiDefaultScanMode,
+        next.aiDefaultCategoryMode,
+        next.aiRetainReceiptImages ? 1 : 0,
+        next.aiWifiOnlyDownload ? 1 : 0,
+        next.aiActiveModelId ?? null,
         now,
       ]
     );
@@ -128,6 +175,8 @@ export const settingsRepository = {
   async resetAllUserData(db: DatabaseAdapter, preserveOnboarding = false): Promise<Settings> {
     const now = new Date().toISOString();
     await db.withTransactionAsync(async (tx) => {
+      await tx.runAsync('DELETE FROM receipt_items');
+      await tx.runAsync('DELETE FROM receipts');
       await tx.runAsync('DELETE FROM transactions');
       await tx.runAsync('DELETE FROM budgets');
       await tx.runAsync('DELETE FROM wallets');
@@ -147,6 +196,8 @@ export const settingsRepository = {
           notifications_enabled = 0,
           spending_reminder_enabled = 0,
           biometric_lock_enabled = 0,
+          ai_auto_save_enabled = 0,
+          ai_active_model_id = NULL,
           onboarding_completed = ?,
           updated_at = ?
          WHERE id = 1`,

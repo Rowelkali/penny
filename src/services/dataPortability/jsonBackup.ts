@@ -173,6 +173,8 @@ export async function restoreBackup(
 
   await db.withTransactionAsync(async (tx) => {
     if (mode === 'replace') {
+      await tx.runAsync('DELETE FROM receipt_items');
+      await tx.runAsync('DELETE FROM receipts');
       await tx.runAsync('DELETE FROM transactions');
       await tx.runAsync('DELETE FROM budgets');
       await tx.runAsync('DELETE FROM wallets');
@@ -211,8 +213,10 @@ export async function restoreBackup(
 
     for (const t of payload.data.transactions) {
       const res = await tx.runAsync(
-        `INSERT OR IGNORE INTO transactions (id, title, amount_minor, type, category_id, wallet_id, transaction_date, notes, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT OR IGNORE INTO transactions (
+          id, title, amount_minor, type, category_id, wallet_id, transaction_date, notes,
+          source, receipt_id, is_auto_created, recognition_confidence, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           t.id,
           t.title,
@@ -222,6 +226,10 @@ export async function restoreBackup(
           t.walletId,
           t.transactionDate,
           t.notes,
+          t.source ?? 'manual',
+          null,
+          t.isAutoCreated ? 1 : 0,
+          t.recognitionConfidence ?? null,
           t.createdAt,
           t.updatedAt,
         ]

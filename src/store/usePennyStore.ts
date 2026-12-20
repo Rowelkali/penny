@@ -3,6 +3,7 @@ import {
   budgetRepository,
   categoryRepository,
   getDatabase,
+  receiptRepository,
   settingsRepository,
   transactionRepository,
   walletRepository,
@@ -11,16 +12,19 @@ import {
 import type { CreateWalletInput, UpdateWalletInput } from '@/database/repositories/walletRepository';
 import type { CreateCategoryInput, UpdateCategoryInput } from '@/database/repositories/categoryRepository';
 import type { CreateTransactionInput, UpdateTransactionInput } from '@/database/repositories/transactionRepository';
+import type { CreateReceiptInput, UpdateReceiptInput } from '@/database/repositories/receiptRepository';
 import type { UpsertBudgetInput } from '@/database/repositories/budgetRepository';
 import type { UpdateSettingsInput } from '@/database/repositories/settingsRepository';
 import { evaluateAndDispatchBudgetAlerts, syncSpendingReminderSchedule } from '@/services/notifications/notificationService';
 import { persistBiometricLockFlag } from '@/services/security/biometricService';
 import { restoreBackup } from '@/services/dataPortability/jsonBackup';
 import { deleteAvatarFile } from '@/services/profile/avatarService';
+import { deleteAllReceiptImages, deleteReceiptImageFile } from '@/services/ai/receiptImageService';
 import type {
   BackupPayloadV1,
   Budget,
   Category,
+  ReceiptWithItems,
   RestoreResult,
   Settings,
   ToastMessage,
@@ -41,6 +45,7 @@ interface PennyState {
   categories: Category[];
   transactions: Transaction[];
   transactionsWithDetails: TransactionWithDetails[];
+  receipts: ReceiptWithItems[];
   budgets: Budget[];
   selectedMonth: number;
   selectedYear: number;
@@ -78,6 +83,17 @@ interface PennyState {
   upsertBudget: (input: UpsertBudgetInput) => Promise<Budget>;
   deleteBudget: (id: string) => Promise<boolean>;
 
+  // Receipts & Penny AI
+  saveReceiptAndTransaction: (opts: {
+    transaction: CreateTransactionInput;
+    receipt: CreateReceiptInput;
+    existingReceiptId?: string | null;
+    isAutoSaved?: boolean;
+  }) => Promise<{ transaction: Transaction; receipt: ReceiptWithItems }>;
+  updateReceiptRecord: (id: string, input: UpdateReceiptInput) => Promise<ReceiptWithItems | null>;
+  removeReceiptImage: (id: string) => Promise<void>;
+  deleteReceipt: (id: string, deleteLinkedTransaction?: boolean) => Promise<boolean>;
+
   // Settings & Data
   updateSettings: (input: UpdateSettingsInput) => Promise<Settings>;
   completeOnboarding: (opts: {
@@ -101,6 +117,7 @@ export const usePennyStore = create<PennyState>((set, get) => ({
   categories: [],
   transactions: [],
   transactionsWithDetails: [],
+  receipts: [],
   budgets: [],
   selectedMonth: nowDate.getMonth() + 1,
   selectedYear: nowDate.getFullYear(),
@@ -136,13 +153,14 @@ export const usePennyStore = create<PennyState>((set, get) => ({
     set({ loading: true, error: null });
     try {
       const db = await getDatabase();
-      const [settings, wallets, categories, transactions, transactionsWithDetails, budgets] =
+      const [settings, wallets, categories, transactions, transactionsWithDetails, receipts, budgets] =
         await Promise.all([
           settingsRepository.get(db),
           walletRepository.getAll(db),
           categoryRepository.getAll(db, true),
           transactionRepository.getAll(db),
           transactionRepository.getAllWithDetails(db),
+          receiptRepository.getAllWithItems(db),
           budgetRepository.getAll(db),
         ]);
 
@@ -152,6 +170,7 @@ export const usePennyStore = create<PennyState>((set, get) => ({
         categories,
         transactions,
         transactionsWithDetails,
+        receipts,
         budgets,
         initialized: true,
         loading: false,
@@ -167,16 +186,25 @@ export const usePennyStore = create<PennyState>((set, get) => ({
 
   async refreshAll() {
     const db = await getDatabase();
-    const [settings, wallets, categories, transactions, transactionsWithDetails, budgets] =
+    const [settings, wallets, categories, transactions, transactionsWithDetails, receipts, budgets] =
       await Promise.all([
         settingsRepository.get(db),
         walletRepository.getAll(db),
         categoryRepository.getAll(db, true),
         transactionRepository.getAll(db),
         transactionRepository.getAllWithDetails(db),
+        receiptRepository.getAllWithItems(db),
         budgetRepository.getAll(db),
       ]);
-    set({ settings, wallets, categories, transactions, transactionsWithDetails, budgets });
+    set({
+      settings,
+      wallets,
+      categories,
+      transactions,
+      transactionsWithDetails,
+      receipts,
+      budgets,
+    });
   },
 
   async addTransaction(input) {
@@ -322,6 +350,100 @@ export const usePennyStore = create<PennyState>((set, get) => ({
     return ok;
   },
 
+  async saveReceiptAndTransaction({ transaction, receipt, existingReceiptId, isAutoSaved }) {
+    const db = await getDatabase();
+    const savedTx = await transactionRepository.create(db, {
+      ...transaction,
+      source: isAutoSaved ? 'receipt_auto' : 'receipt_scan',
+      isAutoCreated: Boolean(isAutoSaved),
+    });
+
+    let savedReceipt: ReceiptWithItems;
+    if (existingReceiptId) {
+      const updated = await receiptRepository.update(db, existingReceiptId, {
+        ...receipt,
+        transactionId: savedTx.id,
+        processingStatus: 'saved',
+      });
+      savedReceipt =
+        updated ??
+        (await receiptRepository.create(db, {
+          ...receipt,
+          transactionId: savedTx.id,
+          processingStatus: 'saved',
+        }));
+    } else {
+      savedReceipt = await receiptRepository.create(db, {
+        ...receipt,
+        transactionId: savedTx.id,
+        processingStatus: 'saved',
+      });
+    }
+
+    await transactionRepository.update(db, savedTx.id, { receiptId: savedReceipt.id });
+
+    const alert =
+      savedTx.type === 'expense'
+        ? await evaluateAndDispatchBudgetAlerts(
+            db,
+            savedTx.categoryId,
+            savedTx.transactionDate,
+            get().settings
+          )
+        : null;
+
+    await get().refreshAll();
+
+    if (alert) {
+      get().showToast(
+        `${alert.categoryName} budget reached ${Math.round(alert.utilizationPercent)}%`,
+        alert.threshold === 100 ? 'error' : 'warning'
+      );
+    } else {
+      get().showToast(
+        isAutoSaved ? 'Receipt auto-saved by Penny AI' : 'Receipt & transaction saved',
+        'success'
+      );
+    }
+
+    return { transaction: { ...savedTx, receiptId: savedReceipt.id }, receipt: savedReceipt };
+  },
+
+  async updateReceiptRecord(id, input) {
+    const db = await getDatabase();
+    const updated = await receiptRepository.update(db, id, input);
+    if (updated) {
+      await get().refreshAll();
+    }
+    return updated;
+  },
+
+  async removeReceiptImage(id) {
+    const db = await getDatabase();
+    const oldPath = await receiptRepository.removeImageOnly(db, id);
+    if (oldPath) {
+      deleteReceiptImageFile(oldPath);
+    }
+    await get().refreshAll();
+    get().showToast('Receipt image removed; transaction kept', 'info');
+  },
+
+  async deleteReceipt(id, deleteLinkedTransaction = false) {
+    const db = await getDatabase();
+    const res = await receiptRepository.delete(db, id, deleteLinkedTransaction);
+    if (res.deleted) {
+      deleteReceiptImageFile(res.imagePath);
+      await get().refreshAll();
+      get().showToast(
+        res.deletedTransactionId
+          ? 'Receipt and linked transaction deleted'
+          : 'Receipt deleted; transaction kept',
+        'info'
+      );
+    }
+    return res.deleted;
+  },
+
   async updateSettings(input) {
     const db = await getDatabase();
     const next = await settingsRepository.update(db, input);
@@ -380,6 +502,7 @@ export const usePennyStore = create<PennyState>((set, get) => ({
   async clearAllData() {
     const db = await getDatabase();
     deleteAvatarFile(get().settings.avatarUri);
+    deleteAllReceiptImages();
     await settingsRepository.resetAllUserData(db, true);
     await persistBiometricLockFlag(false);
     await syncSpendingReminderSchedule(false, 20);

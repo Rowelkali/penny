@@ -1,11 +1,13 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import * as Haptics from 'expo-haptics';
+import { usePennyStore } from '@/store/usePennyStore';
 import { useThemePalette } from '@/hooks/useThemePalette';
 import { RADIUS, SHADOW, SPACING } from '@/theme';
 import { AppIcon } from '@/components/common/AppIcon';
+import { QuickAddSheet } from '@/components/ai/QuickAddSheet';
 
 export interface CustomTabBarProps {
   state: {
@@ -38,6 +40,9 @@ export function CustomTabBar({ state, emitter, navigateToTab }: CustomTabBarProp
   const palette = useThemePalette();
   const insets = useSafeAreaInsets();
   const router = useRouter();
+  const aiEnabled = usePennyStore((s) => s.settings.aiEnabled);
+  const receiptScannerEnabled = usePennyStore((s) => s.settings.receiptScannerEnabled);
+  const [quickAddOpen, setQuickAddOpen] = useState(false);
 
   const bottomOffset = Math.max(insets.bottom, 12);
 
@@ -96,14 +101,18 @@ export function CustomTabBar({ state, emitter, navigateToTab }: CustomTabBarProp
           );
         })}
 
-        {/* Floating Yellow Add Transaction Action matching reference */}
+        {/* Floating Yellow Add Transaction / Scan Receipt Action matching reference */}
         <Pressable
           onPress={() => {
             Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-            router.push('/transaction/new');
+            if (receiptScannerEnabled || aiEnabled) {
+              setQuickAddOpen(true);
+            } else {
+              router.push('/transaction/new');
+            }
           }}
           accessibilityRole="button"
-          accessibilityLabel="Add Transaction"
+          accessibilityLabel="Add Transaction or Scan Receipt"
           style={({ pressed }) => [
             styles.addButton,
             SHADOW.yellowGlow,
@@ -116,6 +125,17 @@ export function CustomTabBar({ state, emitter, navigateToTab }: CustomTabBarProp
           <AppIcon name="plus" size={24} color={palette.onYellow} strokeWidth={2.5} />
         </Pressable>
       </View>
+
+      <QuickAddSheet
+        visible={quickAddOpen}
+        onClose={() => setQuickAddOpen(false)}
+        aiEnabled={aiEnabled}
+        scannerEnabled={receiptScannerEnabled}
+        onScanReceipt={() => router.push('/scan-receipt')}
+        onAddExpense={() => router.push({ pathname: '/transaction/new', params: { type: 'expense' } })}
+        onAddIncome={() => router.push({ pathname: '/transaction/new', params: { type: 'income' } })}
+        onAskAi={() => router.push('/ask-ai')}
+      />
     </View>
   );
 }

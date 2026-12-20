@@ -267,6 +267,42 @@ export default function SettingsScreen() {
           <AppIcon name="pencil" size={16} color={palette.secondaryText} />
         </Pressable>
 
+        {/* Penny AI & Receipts */}
+        <Text style={[styles.sectionTitle, { color: palette.secondaryText }]}>
+          Penny AI & Receipts
+        </Text>
+        <View style={[styles.card, { backgroundColor: palette.cardBg, borderColor: palette.cardBorder }]}>
+          {renderSettingRow({
+            icon: 'scan-line',
+            iconColor: palette.primaryYellow,
+            title: 'Scan Receipt',
+            subtitle: 'Capture or import receipts locally',
+            onPress: () => router.push('/scan-receipt'),
+          })}
+          {renderSettingRow({
+            icon: 'image',
+            iconColor: palette.chartBlue,
+            title: 'Receipt Library',
+            subtitle: 'View images, OCR text & linked transactions',
+            onPress: () => router.push('/receipts'),
+          })}
+          {renderSettingRow({
+            icon: 'sparkles',
+            iconColor: palette.chartPurple,
+            title: 'Ask Penny AI',
+            subtitle: 'Conversational local financial insights',
+            onPress: () => router.push('/ask-ai'),
+          })}
+          {renderSettingRow({
+            icon: 'cpu',
+            iconColor: palette.income,
+            title: 'AI & Automation Settings',
+            subtitle: 'Local models, auto-save & privacy rules',
+            onPress: () => router.push('/ai-settings'),
+            isLast: true,
+          })}
+        </View>
+
         {/* Quick Management */}
         <Text style={[styles.sectionTitle, { color: palette.secondaryText }]}>Management</Text>
         <View style={[styles.card, { backgroundColor: palette.cardBg, borderColor: palette.cardBorder }]}>

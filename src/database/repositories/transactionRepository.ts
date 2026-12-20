@@ -1,5 +1,11 @@
 import type { DatabaseAdapter, SqlBindValue } from '@/database/adapter';
-import type { Transaction, TransactionFilter, TransactionType, TransactionWithDetails } from '@/types/models';
+import type {
+  Transaction,
+  TransactionFilter,
+  TransactionSource,
+  TransactionType,
+  TransactionWithDetails,
+} from '@/types/models';
 import { generateId } from '@/utils/id';
 
 interface TransactionRow {
@@ -11,6 +17,10 @@ interface TransactionRow {
   wallet_id: string;
   transaction_date: string;
   notes: string | null;
+  source?: TransactionSource;
+  receipt_id?: string | null;
+  is_auto_created?: number;
+  recognition_confidence?: number | null;
   created_at: string;
   updated_at: string;
 }
@@ -34,6 +44,10 @@ function mapTransaction(row: TransactionRow): Transaction {
     walletId: row.wallet_id,
     transactionDate: row.transaction_date,
     notes: row.notes,
+    source: row.source ?? 'manual',
+    receiptId: row.receipt_id ?? null,
+    isAutoCreated: row.is_auto_created === 1,
+    recognitionConfidence: row.recognition_confidence ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -60,6 +74,10 @@ export interface CreateTransactionInput {
   walletId: string;
   transactionDate: string;
   notes?: string | null;
+  source?: TransactionSource;
+  receiptId?: string | null;
+  isAutoCreated?: boolean;
+  recognitionConfidence?: number | null;
 }
 
 export interface UpdateTransactionInput {
@@ -70,6 +88,10 @@ export interface UpdateTransactionInput {
   walletId?: string;
   transactionDate?: string;
   notes?: string | null;
+  source?: TransactionSource;
+  receiptId?: string | null;
+  isAutoCreated?: boolean;
+  recognitionConfidence?: number | null;
 }
 
 export const transactionRepository = {
@@ -190,10 +212,35 @@ export const transactionRepository = {
     const now = new Date().toISOString();
     const notes = input.notes && input.notes.trim().length > 0 ? input.notes.trim() : null;
 
+    const source: TransactionSource = input.source ?? 'manual';
+    const receiptId = input.receiptId ?? null;
+    const isAutoCreated = input.isAutoCreated ?? false;
+    const recognitionConfidence =
+      input.recognitionConfidence !== undefined && input.recognitionConfidence !== null
+        ? Math.round(input.recognitionConfidence * 100) / 100
+        : null;
+
     await db.runAsync(
-      `INSERT INTO transactions (id, title, amount_minor, type, category_id, wallet_id, transaction_date, notes, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [id, input.title.trim(), amountMinor, input.type, input.categoryId, input.walletId, input.transactionDate, notes, now, now]
+      `INSERT INTO transactions (
+        id, title, amount_minor, type, category_id, wallet_id, transaction_date, notes,
+        source, receipt_id, is_auto_created, recognition_confidence, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        id,
+        input.title.trim(),
+        amountMinor,
+        input.type,
+        input.categoryId,
+        input.walletId,
+        input.transactionDate,
+        notes,
+        source,
+        receiptId,
+        isAutoCreated ? 1 : 0,
+        recognitionConfidence,
+        now,
+        now,
+      ]
     );
 
     return {
@@ -205,6 +252,10 @@ export const transactionRepository = {
       walletId: input.walletId,
       transactionDate: input.transactionDate,
       notes,
+      source,
+      receiptId,
+      isAutoCreated,
+      recognitionConfidence,
       createdAt: now,
       updatedAt: now,
     };
@@ -237,12 +288,21 @@ export const transactionRepository = {
       walletId: input.walletId ?? existing.walletId,
       transactionDate: input.transactionDate ?? existing.transactionDate,
       notes,
+      source: input.source ?? existing.source,
+      receiptId: input.receiptId !== undefined ? input.receiptId : existing.receiptId,
+      isAutoCreated:
+        input.isAutoCreated !== undefined ? input.isAutoCreated : existing.isAutoCreated,
+      recognitionConfidence:
+        input.recognitionConfidence !== undefined
+          ? input.recognitionConfidence
+          : existing.recognitionConfidence,
       updatedAt: now,
     };
 
     await db.runAsync(
       `UPDATE transactions
-       SET title = ?, amount_minor = ?, type = ?, category_id = ?, wallet_id = ?, transaction_date = ?, notes = ?, updated_at = ?
+       SET title = ?, amount_minor = ?, type = ?, category_id = ?, wallet_id = ?, transaction_date = ?, notes = ?,
+           source = ?, receipt_id = ?, is_auto_created = ?, recognition_confidence = ?, updated_at = ?
        WHERE id = ?`,
       [
         updated.title,
@@ -252,6 +312,10 @@ export const transactionRepository = {
         updated.walletId,
         updated.transactionDate,
         updated.notes,
+        updated.source,
+        updated.receiptId,
+        updated.isAutoCreated ? 1 : 0,
+        updated.recognitionConfidence,
         now,
         id,
       ]

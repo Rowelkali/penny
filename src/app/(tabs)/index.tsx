@@ -33,6 +33,18 @@ export default function HomeDashboardScreen() {
   } = useDashboardData();
 
   const quickActions: QuickActionItem[] = [
+    ...(settings.receiptScannerEnabled
+      ? [
+          {
+            key: 'scan',
+            label: 'Scan Receipt',
+            icon: 'scan-line',
+            iconBg: palette.primaryYellow,
+            iconColor: palette.onYellow,
+            onPress: () => router.push('/scan-receipt'),
+          },
+        ]
+      : []),
     {
       key: 'expense',
       label: 'Add Expense',
@@ -49,6 +61,18 @@ export default function HomeDashboardScreen() {
       iconColor: palette.onYellow,
       onPress: () => router.push({ pathname: '/transaction/new', params: { type: 'income' } }),
     },
+    ...(settings.aiEnabled
+      ? [
+          {
+            key: 'ask-ai',
+            label: 'Ask Penny AI',
+            icon: 'sparkles',
+            iconBg: palette.chartPurple,
+            iconColor: palette.white,
+            onPress: () => router.push('/ask-ai'),
+          },
+        ]
+      : []),
     {
       key: 'stats',
       label: 'View Statistics',

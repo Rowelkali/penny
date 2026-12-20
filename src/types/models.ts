@@ -18,6 +18,24 @@ export type SortOption = 'newest' | 'oldest' | 'highest' | 'lowest';
 
 export type HistoryGroupBy = 'date' | 'month';
 
+export type TransactionSource = 'manual' | 'receipt_scan' | 'receipt_auto';
+
+export type ScanMode = 'auto' | 'expense' | 'income';
+
+export type ReceiptDocumentType =
+  | 'expense_receipt'
+  | 'income_receipt'
+  | 'invoice'
+  | 'payment_confirmation'
+  | 'utility_bill'
+  | 'unknown';
+
+export type ReceiptProcessingStatus = 'pending' | 'processed' | 'needs_review' | 'saved' | 'failed';
+
+export type AiCategoryMode = 'auto_suggest' | 'always_ask';
+
+export type AiConfidenceLevel = 'high' | 'medium' | 'low';
+
 export interface CustomDateRange {
   startDate: string; // YYYY-MM-DD
   endDate: string;   // YYYY-MM-DD
@@ -60,6 +78,10 @@ export interface Transaction {
   walletId: string;
   transactionDate: string; // YYYY-MM-DD
   notes: string | null;
+  source: TransactionSource;
+  receiptId: string | null;
+  isAutoCreated: boolean;
+  recognitionConfidence: number | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -122,6 +144,14 @@ export interface Settings {
   spendingReminderHour: number;
   biometricLockEnabled: boolean;
   onboardingCompleted: boolean;
+  aiEnabled: boolean;
+  receiptScannerEnabled: boolean;
+  aiAutoSaveEnabled: boolean;
+  aiDefaultScanMode: ScanMode;
+  aiDefaultCategoryMode: AiCategoryMode;
+  aiRetainReceiptImages: boolean;
+  aiWifiOnlyDownload: boolean;
+  aiActiveModelId: string | null;
   updatedAt: string;
 }
 
@@ -254,4 +284,217 @@ export interface ToastMessage {
   id: string;
   message: string;
   type: 'success' | 'error' | 'info' | 'warning';
+}
+
+export interface ReceiptRecord {
+  id: string;
+  imagePath: string | null;
+  imageHash: string | null;
+  merchantName: string | null;
+  documentType: ReceiptDocumentType;
+  transactionDate: string | null; // YYYY-MM-DD
+  amountMinor: number | null;
+  currencyCode: string;
+  ocrText: string | null;
+  confidenceScore: number | null; // 0..100
+  processingStatus: ReceiptProcessingStatus;
+  transactionId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ReceiptItemRecord {
+  id: string;
+  receiptId: string;
+  name: string;
+  quantity: number;
+  unitPriceMinor: number | null;
+  totalMinor: number;
+  categoryId: string | null;
+}
+
+export interface ReceiptWithItems extends ReceiptRecord {
+  items: ReceiptItemRecord[];
+}
+
+export interface ReceiptLineItemDraft {
+  name: string;
+  quantity: number;
+  unitPriceMinor: number | null;
+  totalMinor: number;
+  suggestedCategory: string | null;
+  categoryId: string | null;
+}
+
+export interface ReceiptAiOutput {
+  document_type: ReceiptDocumentType;
+  merchant: string | null;
+  transaction_type: 'expense' | 'income' | 'unknown';
+  transaction_date: string | null;
+  currency: string | null;
+  subtotal_minor: number | null;
+  discount_minor: number | null;
+  tax_minor: number | null;
+  total_minor: number | null;
+  payment_method: string | null;
+  items: {
+    name: string;
+    quantity: number;
+    unit_price_minor: number | null;
+    total_minor: number;
+    suggested_category: string | null;
+  }[];
+  suggested_category: string | null;
+  notes: string | null;
+  missing_fields: string[];
+  warnings: string[];
+}
+
+export interface OcrBoundingBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface OcrTextBlock {
+  text: string;
+  lineIndex: number;
+  confidence: number | null;
+  boundingBox: OcrBoundingBox | null;
+}
+
+export interface OcrResult {
+  text: string;
+  lines: string[];
+  blocks: OcrTextBlock[];
+  qualityScore: number; // 0..1
+  engine: 'mlkit' | 'vision' | 'manual' | 'unavailable';
+  warnings: string[];
+}
+
+export interface ConfidenceBreakdown {
+  ocrQuality: number;
+  merchant: number;
+  amount: number;
+  date: number;
+  transactionType: number;
+  currency: number;
+  mathConsistency: number;
+  duplicatePenalty: number;
+}
+
+export interface ConfidenceAssessment {
+  score: number; // 0..100
+  level: AiConfidenceLevel;
+  breakdown: ConfidenceBreakdown;
+  blockingReasons: string[];
+  canAutoSave: boolean;
+}
+
+export interface DuplicateMatch {
+  transactionId: string | null;
+  receiptId: string | null;
+  score: number; // 0..1
+  matchType: 'image_hash' | 'exact' | 'fuzzy';
+  reasons: string[];
+  title: string;
+  amountMinor: number;
+  transactionDate: string;
+  type: TransactionType;
+}
+
+export interface DuplicateDetectionResult {
+  hasPotentialDuplicate: boolean;
+  matches: DuplicateMatch[];
+}
+
+export interface ReceiptAnalysisResult {
+  ocr: OcrResult;
+  extractionEngine: 'executorch_llm' | 'deterministic_parser';
+  documentType: ReceiptDocumentType;
+  merchantName: string | null;
+  transactionType: TransactionType;
+  transactionTypeUncertain: boolean;
+  transactionDate: string | null;
+  currencyCode: string;
+  currencyRecognized: boolean;
+  subtotalMinor: number | null;
+  discountMinor: number | null;
+  serviceChargeMinor: number | null;
+  taxMinor: number | null;
+  totalMinor: number | null;
+  tenderedMinor: number | null;
+  changeMinor: number | null;
+  paymentMethod: string | null;
+  items: ReceiptLineItemDraft[];
+  suggestedCategoryId: string | null;
+  suggestedCategoryName: string | null;
+  suggestedWalletId: string | null;
+  notes: string | null;
+  missingFields: string[];
+  warnings: string[];
+  mathCheckPassed: boolean | null;
+  competingTotalsMinor: number[];
+  confidence: ConfidenceAssessment;
+  duplicates: DuplicateDetectionResult;
+}
+
+export interface LocalAiModelInfo {
+  id: string;
+  name: string;
+  provider: string;
+  sizeLabel: string;
+  sizeBytes: number;
+  minRamGb: number;
+  description: string;
+  recommended?: boolean;
+  isDownloaded: boolean;
+  isActive: boolean;
+  downloadProgress: number; // 0..1
+  downloadStatus: 'not_installed' | 'downloading' | 'installed' | 'unsupported';
+}
+
+export interface LocalAiRuntimeStatus {
+  executorchLinked: boolean;
+  ocrAvailable: boolean;
+  ocrEngineLabel: string;
+  activeModelId: string | null;
+  activeModelName: string | null;
+  fallbackActive: boolean;
+  statusMessage: string;
+}
+
+export interface AssistantEvidence {
+  periodLabel: string;
+  recordCount: number;
+  engine: 'local_query_engine' | 'executorch_llm';
+  isFactBased: boolean;
+  caveat?: string;
+}
+
+export interface AssistantMetricCard {
+  label: string;
+  value: string;
+  tone?: 'neutral' | 'income' | 'expense' | 'accent';
+}
+
+export interface AssistantTransactionPreview {
+  id: string;
+  title: string;
+  categoryName: string;
+  date: string;
+  amountFormatted: string;
+  type: TransactionType;
+}
+
+export interface AssistantMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  observation?: string;
+  metrics?: AssistantMetricCard[];
+  transactions?: AssistantTransactionPreview[];
+  evidence?: AssistantEvidence;
+  createdAt: string;
 }

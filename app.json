@@ -3,7 +3,7 @@
     "name": "Penny",
     "slug": "penny",
     "owner": "devsegura-2",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "penny",
@@ -12,7 +12,7 @@
     "ios": {
       "supportsTablet": false,
       "bundleIdentifier": "com.pennyfinance.app",
-      "buildNumber": "1",
+      "buildNumber": "2",
       "infoPlist": {
         "NSFaceIDUsageDescription": "Use Face ID to unlock Penny and keep your local financial records private.",
         "ITSAppUsesNonExemptEncryption": false
@@ -20,6 +20,7 @@
     },
     "android": {
       "package": "com.pennyfinance.app",
+      "versionCode": 2,
       "adaptiveIcon": {
         "backgroundColor": "#111A2E",
         "foregroundImage": "./assets/images/android-icon-foreground.png",
@@ -74,6 +75,12 @@
         {
           "photosPermission": "Allow Penny to access your photos so you can set a profile picture.",
           "cameraPermission": "Allow Penny to use the camera to take a profile picture."
+        }
+      ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Allow Penny to use your camera to scan receipts and invoices locally."
         }
       ],
       [

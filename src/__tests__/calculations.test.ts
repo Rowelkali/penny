@@ -59,16 +59,16 @@ const categories: Category[] = [
 
 const transactions: Transaction[] = [
   // Previous month (Nov 2026)
-  { id: 't1', title: 'Nov Salary', amountMinor: 2_000_000, type: 'income', categoryId: 'c_sal', walletId: 'w_bank', transactionDate: '2026-11-15', notes: null, createdAt: now, updatedAt: now },
-  { id: 't2', title: 'Nov Rent', amountMinor: 800_000, type: 'expense', categoryId: 'c_rent', walletId: 'w_bank', transactionDate: '2026-11-01', notes: null, createdAt: now, updatedAt: now },
-  { id: 't3', title: 'Nov Groceries', amountMinor: 200_000, type: 'expense', categoryId: 'c_food', walletId: 'w_cash', transactionDate: '2026-11-30', notes: null, createdAt: now, updatedAt: now },
+  { id: 't1', title: 'Nov Salary', amountMinor: 2_000_000, type: 'income', categoryId: 'c_sal', walletId: 'w_bank', transactionDate: '2026-11-15', notes: null, source: 'manual', receiptId: null, isAutoCreated: false, recognitionConfidence: null, createdAt: now, updatedAt: now },
+  { id: 't2', title: 'Nov Rent', amountMinor: 800_000, type: 'expense', categoryId: 'c_rent', walletId: 'w_bank', transactionDate: '2026-11-01', notes: null, source: 'manual', receiptId: null, isAutoCreated: false, recognitionConfidence: null, createdAt: now, updatedAt: now },
+  { id: 't3', title: 'Nov Groceries', amountMinor: 200_000, type: 'expense', categoryId: 'c_food', walletId: 'w_cash', transactionDate: '2026-11-30', notes: null, source: 'manual', receiptId: null, isAutoCreated: false, recognitionConfidence: null, createdAt: now, updatedAt: now },
   // Current month (Dec 2026)
-  { id: 't4', title: 'Dec Salary', amountMinor: 2_500_000, type: 'income', categoryId: 'c_sal', walletId: 'w_bank', transactionDate: '2026-12-01', notes: null, createdAt: now, updatedAt: now },
-  { id: 't5', title: 'Dec Rent', amountMinor: 800_000, type: 'expense', categoryId: 'c_rent', walletId: 'w_bank', transactionDate: '2026-12-02', notes: null, createdAt: now, updatedAt: now },
-  { id: 't6', title: 'Lunch', amountMinor: 50_000, type: 'expense', categoryId: 'c_food', walletId: 'w_cash', transactionDate: '2026-12-05', notes: null, createdAt: now, updatedAt: now },
-  { id: 't7', title: 'Groceries', amountMinor: 150_000, type: 'expense', categoryId: 'c_food', walletId: 'w_cash', transactionDate: '2026-12-10', notes: null, createdAt: now, updatedAt: now },
+  { id: 't4', title: 'Dec Salary', amountMinor: 2_500_000, type: 'income', categoryId: 'c_sal', walletId: 'w_bank', transactionDate: '2026-12-01', notes: null, source: 'manual', receiptId: null, isAutoCreated: false, recognitionConfidence: null, createdAt: now, updatedAt: now },
+  { id: 't5', title: 'Dec Rent', amountMinor: 800_000, type: 'expense', categoryId: 'c_rent', walletId: 'w_bank', transactionDate: '2026-12-02', notes: null, source: 'manual', receiptId: null, isAutoCreated: false, recognitionConfidence: null, createdAt: now, updatedAt: now },
+  { id: 't6', title: 'Lunch', amountMinor: 50_000, type: 'expense', categoryId: 'c_food', walletId: 'w_cash', transactionDate: '2026-12-05', notes: null, source: 'manual', receiptId: null, isAutoCreated: false, recognitionConfidence: null, createdAt: now, updatedAt: now },
+  { id: 't7', title: 'Groceries', amountMinor: 150_000, type: 'expense', categoryId: 'c_food', walletId: 'w_cash', transactionDate: '2026-12-10', notes: null, source: 'manual', receiptId: null, isAutoCreated: false, recognitionConfidence: null, createdAt: now, updatedAt: now },
   // Transaction on archived wallet (must NOT inflate active total balance)
-  { id: 't8', title: 'Archived Txn', amountMinor: 100_000, type: 'income', categoryId: 'c_sal', walletId: 'w_old', transactionDate: '2026-12-11', notes: null, createdAt: now, updatedAt: now },
+  { id: 't8', title: 'Archived Txn', amountMinor: 100_000, type: 'income', categoryId: 'c_sal', walletId: 'w_old', transactionDate: '2026-12-11', notes: null, source: 'manual', receiptId: null, isAutoCreated: false, recognitionConfidence: null, createdAt: now, updatedAt: now },
 ];
 
 describe('Currency minor-unit helpers', () => {
@@ -130,8 +130,8 @@ describe('Financial calculation engine', () => {
 
   test('handles year-boundary month comparisons accurately (Dec -> Jan)', () => {
     const crossYear: Transaction[] = [
-      { id: 'y1', title: 'Dec Exp', amountMinor: 100_000, type: 'expense', categoryId: 'c_food', walletId: 'w_cash', transactionDate: '2025-12-31', notes: null, createdAt: now, updatedAt: now },
-      { id: 'y2', title: 'Jan Exp', amountMinor: 50_000, type: 'expense', categoryId: 'c_food', walletId: 'w_cash', transactionDate: '2026-01-01', notes: null, createdAt: now, updatedAt: now },
+      { id: 'y1', title: 'Dec Exp', amountMinor: 100_000, type: 'expense', categoryId: 'c_food', walletId: 'w_cash', transactionDate: '2025-12-31', notes: null, source: 'manual', receiptId: null, isAutoCreated: false, recognitionConfidence: null, createdAt: now, updatedAt: now },
+      { id: 'y2', title: 'Jan Exp', amountMinor: 50_000, type: 'expense', categoryId: 'c_food', walletId: 'w_cash', transactionDate: '2026-01-01', notes: null, source: 'manual', receiptId: null, isAutoCreated: false, recognitionConfidence: null, createdAt: now, updatedAt: now },
     ];
     const breakdown = calculateCategoryBreakdown(crossYear, categories, 2026, 1, 'expense');
     expect(breakdown).toHaveLength(1);

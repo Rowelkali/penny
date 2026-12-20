@@ -12,6 +12,7 @@ interface WalletIconProps {
   size?: number;
   containerSize?: number;
   bare?: boolean;
+  rounded?: 'squircle' | 'circle';
 }
 
 /**
@@ -79,6 +80,7 @@ export function WalletIcon({
   size,
   containerSize = 36,
   bare = false,
+  rounded = 'squircle',
 }: WalletIconProps) {
   const [imgError, setImgError] = useState(false);
 
@@ -92,6 +94,8 @@ export function WalletIcon({
   // Exact official Bank / E-Wallet logo (bundled offline in assets/logos/)
   if (preset) {
     const badgeSize = bare ? Math.max(20, size ?? 22) : containerSize;
+    const isCircle = rounded === 'circle';
+    const cornerRadius = isCircle ? Math.round(badgeSize / 2) : Math.round(badgeSize * 0.26);
     const logoSource = getBrandLogoSource(preset.id);
 
     if (logoSource && !imgError) {
@@ -102,8 +106,10 @@ export function WalletIcon({
             {
               width: badgeSize,
               height: badgeSize,
-              borderRadius: Math.round(badgeSize * 0.26),
+              borderRadius: cornerRadius,
               backgroundColor: preset.color,
+              borderWidth: isCircle ? 1.5 : 0.8,
+              borderColor: isCircle ? 'rgba(255, 255, 255, 0.28)' : 'rgba(255, 255, 255, 0.14)',
             },
           ]}
         >
@@ -114,7 +120,7 @@ export function WalletIcon({
             style={{
               width: badgeSize,
               height: badgeSize,
-              borderRadius: Math.round(badgeSize * 0.26),
+              borderRadius: cornerRadius,
             }}
           />
         </View>
@@ -139,8 +145,10 @@ export function WalletIcon({
           {
             width: badgeSize,
             height: badgeSize,
-            borderRadius: Math.round(badgeSize * 0.32),
+            borderRadius: isCircle ? Math.round(badgeSize / 2) : Math.round(badgeSize * 0.32),
             backgroundColor: preset.color,
+            borderWidth: isCircle ? 1.5 : 1,
+            borderColor: isCircle ? 'rgba(255, 255, 255, 0.28)' : 'rgba(255, 255, 255, 0.22)',
           },
         ]}
       >

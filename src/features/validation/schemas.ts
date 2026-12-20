@@ -111,6 +111,10 @@ const backupTransactionSchema = z.object({
   walletId: z.string().min(1),
   transactionDate: z.string().refine(isValidDateString, 'Invalid transactionDate'),
   notes: z.string().nullable(),
+  source: z.enum(['manual', 'receipt_scan', 'receipt_auto']).optional().default('manual'),
+  receiptId: z.string().nullable().optional().default(null),
+  isAutoCreated: z.boolean().optional().default(false),
+  recognitionConfidence: z.number().nullable().optional().default(null),
   createdAt: z.string().min(1),
   updatedAt: z.string().min(1),
 });
@@ -142,6 +146,17 @@ const backupSettingsSchema = z.object({
   spendingReminderHour: z.number().int().min(0).max(23),
   biometricLockEnabled: z.boolean(),
   onboardingCompleted: z.boolean(),
+  aiEnabled: z.boolean().optional().default(true),
+  receiptScannerEnabled: z.boolean().optional().default(true),
+  aiAutoSaveEnabled: z.boolean().optional().default(false),
+  aiDefaultScanMode: z.enum(['auto', 'expense', 'income']).optional().default('auto'),
+  aiDefaultCategoryMode: z
+    .enum(['auto_suggest', 'always_ask'])
+    .optional()
+    .default('auto_suggest'),
+  aiRetainReceiptImages: z.boolean().optional().default(true),
+  aiWifiOnlyDownload: z.boolean().optional().default(true),
+  aiActiveModelId: z.string().nullable().optional().default(null),
   updatedAt: z.string().min(1),
 });
 

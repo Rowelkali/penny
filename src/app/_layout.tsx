@@ -127,6 +127,13 @@ function AppNavigator() {
           name="transaction/new"
           options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
         />
+        <Stack.Screen
+          name="scan-receipt"
+          options={{ presentation: 'fullScreenModal', animation: 'slide_from_bottom' }}
+        />
+        <Stack.Screen name="receipts" />
+        <Stack.Screen name="ask-ai" />
+        <Stack.Screen name="ai-settings" />
         <Stack.Screen name="transaction/[id]" />
         <Stack.Screen name="transactions" />
         <Stack.Screen name="wallets" />

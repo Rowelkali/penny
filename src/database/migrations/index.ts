@@ -2,11 +2,13 @@ import type { DatabaseAdapter } from '@/database/adapter';
 import { migration001Initial, type Migration } from './001_initial';
 import { migration002ProfileAvatar } from './002_profile_avatar';
 import { migration003LightTheme } from './003_light_theme';
+import { migration004PennyAi } from './004_penny_ai';
 
 export const MIGRATIONS: readonly Migration[] = [
   migration001Initial,
   migration002ProfileAvatar,
   migration003LightTheme,
+  migration004PennyAi,
 ];
 
 export async function runMigrations(db: DatabaseAdapter): Promise<void> {

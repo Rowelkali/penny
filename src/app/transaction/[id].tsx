@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { usePennyStore } from '@/store/usePennyStore';
 import { useThemePalette } from '@/hooks/useThemePalette';
@@ -20,6 +20,7 @@ export default function TransactionDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
 
   const transactionsWithDetails = usePennyStore((s) => s.transactionsWithDetails);
+  const receipts = usePennyStore((s) => s.receipts);
   const settings = usePennyStore((s) => s.settings);
   const updateTransaction = usePennyStore((s) => s.updateTransaction);
   const deleteTransaction = usePennyStore((s) => s.deleteTransaction);
@@ -28,6 +29,9 @@ export default function TransactionDetailScreen() {
   const [confirmDelete, setConfirmDelete] = useState(false);
 
   const tx = transactionsWithDetails.find((t) => t.id === id);
+  const linkedReceipt = tx
+    ? receipts.find((r) => r.id === tx.receiptId || r.transactionId === tx.id) ?? null
+    : null;
 
   if (!tx) {
     return (
@@ -166,6 +170,38 @@ export default function TransactionDetailScreen() {
               </View>
             ))}
           </View>
+
+          {linkedReceipt && (
+            <Pressable
+              onPress={() =>
+                router.push({ pathname: '/receipts', params: { receiptId: linkedReceipt.id } })
+              }
+              style={[
+                styles.receiptLinkCard,
+                { backgroundColor: palette.cardBg, borderColor: palette.cardBorder },
+              ]}
+            >
+              {linkedReceipt.imagePath ? (
+                <Image source={{ uri: linkedReceipt.imagePath }} style={styles.receiptThumb} />
+              ) : (
+                <View style={[styles.receiptThumbFallback, { backgroundColor: palette.primaryYellowDim }]}>
+                  <AppIcon name="receipt" size={20} color={palette.accentText} />
+                </View>
+              )}
+              <View style={styles.receiptCopy}>
+                <Text style={[styles.receiptTitle, { color: palette.primaryText }]}>
+                  Attached Receipt
+                </Text>
+                <Text style={[styles.receiptMeta, { color: palette.secondaryText }]}>
+                  {tx.isAutoCreated ? 'Auto-saved by Penny AI' : 'Scanned with Penny AI'}
+                  {tx.recognitionConfidence !== null
+                    ? ` • ${Math.round(tx.recognitionConfidence)}% confidence`
+                    : ''}
+                </Text>
+              </View>
+              <AppIcon name="chevron-right" size={18} color={palette.secondaryText} />
+            </Pressable>
+          )}
 
           {tx.notes ? (
             <View
@@ -316,6 +352,38 @@ const styles = StyleSheet.create({
     fontFamily: FONT_FAMILY.regular,
     fontSize: FONT_SIZE.base,
     lineHeight: 22,
+  },
+  receiptLinkCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.sm,
+    borderRadius: RADIUS.xl,
+    borderWidth: 1,
+    padding: SPACING.sm + 2,
+  },
+  receiptThumb: {
+    width: 44,
+    height: 54,
+    borderRadius: RADIUS.sm,
+  },
+  receiptThumbFallback: {
+    width: 44,
+    height: 54,
+    borderRadius: RADIUS.sm,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  receiptCopy: {
+    flex: 1,
+    gap: 2,
+  },
+  receiptTitle: {
+    fontFamily: FONT_FAMILY.bold,
+    fontSize: FONT_SIZE.md,
+  },
+  receiptMeta: {
+    fontFamily: FONT_FAMILY.regular,
+    fontSize: FONT_SIZE.xs,
   },
   actions: {
     flexDirection: 'row',
