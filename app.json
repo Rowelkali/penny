@@ -3,7 +3,7 @@
     "name": "Penny",
     "slug": "penny",
     "owner": "devsegura-2",
-    "version": "1.1.0",
+    "version": "1.2.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "penny",
@@ -12,7 +12,7 @@
     "ios": {
       "supportsTablet": false,
       "bundleIdentifier": "com.pennyfinance.app",
-      "buildNumber": "2",
+      "buildNumber": "3",
       "infoPlist": {
         "NSFaceIDUsageDescription": "Use Face ID to unlock Penny and keep your local financial records private.",
         "ITSAppUsesNonExemptEncryption": false
@@ -20,7 +20,7 @@
     },
     "android": {
       "package": "com.pennyfinance.app",
-      "versionCode": 2,
+      "versionCode": 3,
       "adaptiveIcon": {
         "backgroundColor": "#111A2E",
         "foregroundImage": "./assets/images/android-icon-foreground.png",
@@ -87,11 +87,17 @@
         "expo-build-properties",
         {
           "android": {
-            "buildArchs": ["arm64-v8a", "armeabi-v7a"]
+            "buildArchs": [
+              "arm64-v8a"
+            ]
+          },
+          "ios": {
+            "deploymentTarget": "17.0"
           }
         }
       ],
-      "@react-native-community/datetimepicker"
+      "@react-native-community/datetimepicker",
+      "react-native-blob-util"
     ],
     "experiments": {
       "typedRoutes": true,

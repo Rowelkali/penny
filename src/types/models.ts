@@ -436,6 +436,7 @@ export interface ReceiptAnalysisResult {
   warnings: string[];
   mathCheckPassed: boolean | null;
   competingTotalsMinor: number[];
+  detectedAmountsMinor?: number[];
   confidence: ConfidenceAssessment;
   duplicates: DuplicateDetectionResult;
 }

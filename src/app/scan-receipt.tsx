@@ -131,6 +131,7 @@ export default function ScanReceiptScreen() {
     setCategoryId(defaultCat);
     setWalletId(res.suggestedWalletId ?? activeWallets[0]?.id ?? '');
     setNotes(res.notes ?? '');
+    setShowRawOcr(res.confidence.level === 'low' || res.totalMinor === null);
     setFormError(null);
   };
 
@@ -937,6 +938,66 @@ export default function ScanReceiptScreen() {
               />
             </View>
           </View>
+
+          {analysis &&
+            (analysis.competingTotalsMinor.length > 1 ||
+              (analysis.detectedAmountsMinor &&
+                analysis.detectedAmountsMinor.length > 0 &&
+                (analysis.confidence.level !== 'high' || analysis.totalMinor === null))) && (
+              <View style={{ gap: 4 }}>
+                <Text style={[styles.fieldLabel, { color: palette.secondaryText }]}>
+                  Detected amounts (tap to apply)
+                </Text>
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.pickerRow}
+                >
+                  {Array.from(
+                    new Set([
+                      ...analysis.competingTotalsMinor,
+                      ...(analysis.detectedAmountsMinor ?? []),
+                    ])
+                  )
+                    .slice(0, 8)
+                    .map((amtMinor) => {
+                      const valStr = minorToMajorInput(amtMinor);
+                      const isPicked = amountInput.trim() === valStr;
+                      return (
+                        <Pressable
+                          key={`amt-${amtMinor}`}
+                          onPress={() => setAmountInput(valStr)}
+                          style={[
+                            styles.selectChip,
+                            {
+                              backgroundColor: isPicked
+                                ? palette.primaryYellow
+                                : palette.cardBgMuted,
+                              borderColor: isPicked
+                                ? palette.primaryYellow
+                                : palette.cardBorder,
+                            },
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.selectChipText,
+                              {
+                                color: isPicked
+                                  ? palette.onYellow
+                                  : palette.primaryText,
+                                fontVariant: ['tabular-nums'],
+                              },
+                            ]}
+                          >
+                            {formatCurrency(amtMinor, currencyCode, settings.locale)}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                </ScrollView>
+              </View>
+            )}
 
           <DatePickerField label="Transaction Date" value={txDate} onChange={setTxDate} />
 

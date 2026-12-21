@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Pressable,
   ScrollView,
@@ -15,6 +15,7 @@ import {
   getLocalAiModelCatalog,
   getLocalAiRuntimeStatus,
   removeLocalAiModel,
+  syncInstalledModelsFromDisk,
 } from '@/services/ai/localAiEngine';
 import { getReceiptStorageStats } from '@/services/ai/receiptImageService';
 import { FONT_FAMILY, FONT_SIZE, RADIUS, SPACING } from '@/theme';
@@ -42,6 +43,16 @@ export default function AiSettingsScreen() {
   const [downloadConfirm, setDownloadConfirm] = useState<LocalAiModelInfo | null>(null);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [downloadProgress, setDownloadProgress] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    void syncInstalledModelsFromDisk().then(() => {
+      if (active) setRefreshTick((t) => t + 1);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const runtime = useMemo(
     () => getLocalAiRuntimeStatus(settings.aiActiveModelId),
@@ -395,7 +406,16 @@ export default function AiSettingsScreen() {
                     </>
                   ) : (
                     <Pressable
-                      onPress={() => setDownloadConfirm(m)}
+                      onPress={() => {
+                        if (m.downloadStatus !== 'unsupported') {
+                          setDownloadConfirm(m);
+                        } else {
+                          showToast(
+                            'ExecuTorch native runtime is not linked in Expo Go. Install the Penny APK or IPA to download local LLM models.',
+                            'info'
+                          );
+                        }
+                      }}
                       disabled={isDownloading}
                       style={[
                         styles.modelBtn,
@@ -428,7 +448,7 @@ export default function AiSettingsScreen() {
                         ]}
                       >
                         {m.downloadStatus === 'unsupported'
-                          ? `Requires ExecuTorch Build (${m.sizeLabel})`
+                          ? `Requires APK/IPA Build (${m.sizeLabel})`
                           : isDownloading
                             ? `Downloading ${Math.round(downloadProgress * 100)}%`
                             : `Download (${m.sizeLabel})`}

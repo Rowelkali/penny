@@ -14,8 +14,9 @@
         "buildType": "apk"
       },
       "env": {
-        "ORG_GRADLE_PROJECT_reactNativeArchitectures": "arm64-v8a,armeabi-v7a",
+        "ORG_GRADLE_PROJECT_reactNativeArchitectures": "arm64-v8a",
         "GRADLE_OPTS": "-Dorg.gradle.jvmargs=\"-Xmx3072m -XX:MaxMetaspaceSize=768m\" -Dorg.gradle.workers.max=2",
+        "RNET_NO_X86_64": "1",
         "EAS_SKIP_AUTO_FINGERPRINT": "1"
       }
     },

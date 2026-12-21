@@ -339,4 +339,77 @@ Change                         15.00
     });
     expect(res.aiOutput).toBeNull();
   });
+
+  test('extracts split-line Apple Vision receipt (CHON MANOK with TOTAL and amount on separate lines)', () => {
+    const receipt = `
+CHON MANOK
+OFFICIAL RECEIPT
+Date: Jul 8, 2026
+1 Whole Roasted Chicken
+TOTAL
+350.00
+Cash
+500.00
+Change
+150.00
+`;
+    const res = analyze(receipt);
+
+    expect(res.merchantName).toBe('CHON MANOK');
+    expect(res.transactionType).toBe('expense');
+    expect(res.transactionDate).toBe('2026-07-08');
+    expect(res.totalMinor).toBe(35000);
+    expect(res.tenderedMinor).toBe(50000);
+    expect(res.changeMinor).toBe(15000);
+    expect(res.suggestedCategoryName).toBe('Food');
+    expect(res.suggestedWalletId).toBe('w_cash');
+  });
+
+  test('pairs stacked column-grouped OCR blocks (labels block followed by amounts block)', () => {
+    const receipt = `
+BALIWAG LECHON MANOK
+Date: 2026-12-20
+TOTAL
+CASH
+CHANGE
+385.00
+500.00
+115.00
+`;
+    const res = analyze(receipt);
+
+    expect(res.totalMinor).toBe(38500);
+    expect(res.tenderedMinor).toBe(50000);
+    expect(res.changeMinor).toBe(11500);
+    expect(res.suggestedCategoryName).toBe('Food');
+  });
+
+  test('handles spaced decimal OCR tokens like "₱ 275 . 00"', () => {
+    const receipt = `
+LOCAL BAKERY
+Date: 2026-12-20
+TOTAL DUE
+₱ 275 . 00
+`;
+    const res = analyze(receipt);
+
+    expect(res.totalMinor).toBe(27500);
+    expect(res.currencyCode).toBe('PHP');
+    expect(res.suggestedCategoryName).toBe('Food');
+  });
+
+  test('falls back to largest plausible detected amount when unlabeled, with warning & auto-save blocked', () => {
+    const receipt = `
+CHON MANOK
+Date: 2026-12-20
+180.00
+350.00
+`;
+    const res = analyze(receipt, { autoSaveEnabled: true });
+
+    expect(res.totalMinor).toBe(35000);
+    expect(res.detectedAmountsMinor).toEqual([35000, 18000]);
+    expect(res.warnings.some((w) => /estimated from detected receipt amounts/i.test(w))).toBe(true);
+    expect(res.confidence.canAutoSave).toBe(false);
+  });
 });

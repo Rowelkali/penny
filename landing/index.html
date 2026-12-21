@@ -89,7 +89,7 @@
             <span class="apk-status-pill" id="apkStatusPill">Checking APK…</span>
             <span class="apk-status-pill" id="ipaStatusPill">Checking IPA…</span>
           </div>
-          <p class="version-meta" id="versionMeta" style="margin-top:-12px;margin-bottom:20px;">v1.1.0 · Android 8.0+ &amp; iOS 15.1+</p>
+          <p class="version-meta" id="versionMeta" style="margin-top:-12px;margin-bottom:20px;">v1.2.0 · Android 8.0+ &amp; iOS 17.0+</p>
 
           <ul class="trust-list">
             <li>Local SQLite DB</li>
@@ -364,7 +364,7 @@
                   <polyline points="7 10 12 15 17 10" />
                   <line x1="12" y1="15" x2="12" y2="3" />
                 </svg>
-                <span id="downloadBtnText">Download Penny v1.1.0 APK</span>
+                <span id="downloadBtnText">Download Penny v1.2.0 APK</span>
               </button>
               <button type="button" class="btn btn-secondary btn-lg js-download-ipa">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -376,8 +376,8 @@
             </div>
 
             <div class="specs-grid">
-              <div><small>Version</small><strong id="specVersion">1.1.0</strong></div>
-              <div><small>Supported OS</small><strong id="specMinOs">Android 8.0+ / iOS 15.1+</strong></div>
+              <div><small>Version</small><strong id="specVersion">1.2.0</strong></div>
+              <div><small>Supported OS</small><strong id="specMinOs">Android 8.0+ / iOS 17.0+</strong></div>
               <div><small>Package ID</small><strong id="specPkg">com.pennyfinance.app</strong></div>
               <div><small>License</small><strong>MIT Open Source</strong></div>
             </div>
@@ -405,7 +405,7 @@
                   <span>1</span>
                   <div>
                     <strong>Download the APK file</strong>
-                    <p>Tap <em>Download Penny APK</em> above to save <code>penny-v1.1.0.apk</code> to your phone.</p>
+                    <p>Tap <em>Download Penny APK</em> above to save <code>penny-v1.2.0.apk</code> to your phone.</p>
                   </div>
                 </li>
                 <li>
@@ -431,14 +431,14 @@
                   <span>1</span>
                   <div>
                     <strong>Download the unsigned .ipa</strong>
-                    <p>Save <code>penny-v1.1.0.ipa</code> (built free via GitHub Actions macOS runner — no paid Apple Developer account needed).</p>
+                    <p>Save <code>penny-v1.2.0.ipa</code> (built free via GitHub Actions macOS runner — no paid Apple Developer account needed).</p>
                   </div>
                 </li>
                 <li>
                   <span>2</span>
                   <div>
                     <strong>Sideload with a free Apple ID</strong>
-                    <p>Open <strong>AltStore</strong>, <strong>SideStore</strong>, or <strong>Sideloadly</strong> on your PC/Mac or iPhone to sign and install <code>penny-v1.1.0.ipa</code> for free.</p>
+                    <p>Open <strong>AltStore</strong>, <strong>SideStore</strong>, or <strong>Sideloadly</strong> on your PC/Mac or iPhone to sign and install <code>penny-v1.2.0.ipa</code> for free.</p>
                   </div>
                 </li>
                 <li>
@@ -533,7 +533,7 @@
         <button type="button" class="modal-close" id="closeApkModal" aria-label="Close modal">×</button>
       </div>
       <p class="modal-body">
-        No compiled APK file is currently attached at <code>landing/downloads/penny-v1.1.0.apk</code> (and no external release URL is set in <code>landing/config.js</code>).
+        No compiled APK file is currently attached at <code>landing/downloads/penny-v1.2.0.apk</code> (and no external release URL is set in <code>landing/config.js</code>).
       </p>
       <p class="modal-body">
         To produce a real, installable Android APK from this project using EAS Build (no Android Studio required), run:
@@ -543,7 +543,7 @@
         <button type="button" class="btn btn-primary btn-sm" id="copyBuildCmd">Copy</button>
       </div>
       <p class="modal-body modal-hint">
-        After downloading the built APK from EAS, place it at <code>landing/downloads/penny-v1.1.0.apk</code> or paste the GitHub Releases link into <code>APK_EXTERNAL_URL</code> in <code>landing/config.js</code>.
+        After downloading the built APK from EAS, place it at <code>landing/downloads/penny-v1.2.0.apk</code> or paste the GitHub Releases link into <code>APK_EXTERNAL_URL</code> in <code>landing/config.js</code>.
       </p>
     </div>
   </div>
@@ -556,7 +556,7 @@
         <button type="button" class="modal-close" id="closeIpaModal" aria-label="Close modal">×</button>
       </div>
       <p class="modal-body">
-        No unsigned <code>.ipa</code> file is attached yet at <code>landing/downloads/penny-v1.1.0.ipa</code> (or <code>IPA_EXTERNAL_URL</code> in <code>landing/config.js</code>).
+        No unsigned <code>.ipa</code> file is attached yet at <code>landing/downloads/penny-v1.2.0.ipa</code> (or <code>IPA_EXTERNAL_URL</code> in <code>landing/config.js</code>).
       </p>
       <p class="modal-body">
         Because Apple requires macOS/Xcode to compile an <code>.ipa</code>, Penny includes a ready-to-run <strong>free GitHub Actions workflow</strong> — no Mac and no paid $99/year Apple Developer account required:
@@ -564,7 +564,7 @@
       <ol class="modal-steps">
         <li>Push this repo to a <strong>public GitHub repository</strong>.</li>
         <li>Open <strong>Actions → Build Unsigned iOS IPA (Free) → Run workflow</strong> (uses free <code>macos-latest</code>).</li>
-        <li>Download <code>penny-v1.1.0.ipa</code> and place it in <code>landing/downloads/</code> (or paste its GitHub Release link into <code>IPA_EXTERNAL_URL</code>), then redeploy Vercel.</li>
+        <li>Download <code>penny-v1.2.0.ipa</code> and place it in <code>landing/downloads/</code> (or paste its GitHub Release link into <code>IPA_EXTERNAL_URL</code>), then redeploy Vercel.</li>
       </ol>
       <p class="modal-body modal-hint">
         Workflow file: <code>.github/workflows/build-ios-ipa.yml</code>. Once attached, iPhone users install it free with AltStore, SideStore, or Sideloadly.

@@ -1,6 +1,6 @@
 {
   "name": "penny",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Offline-first personal finance management mobile application built with Expo, React Native, TypeScript, and SQLite.",
   "license": "MIT",
   "main": "expo-router/entry",
@@ -37,6 +37,8 @@
     "react-dom": "19.3.0",
     "react-hook-form": "^7.94.0",
     "react-native": "0.88.2",
+    "react-native-blob-util": "^1.2.0",
+    "react-native-executorch": "^1.0.0",
     "react-native-gesture-handler": "~3.3.0",
     "react-native-reanimated": "4.7.1",
     "react-native-safe-area-context": "~5.11.1",
@@ -65,7 +67,13 @@
     "verify:bundles": "expo export --platform android --platform ios --output-dir .expo-verify-dist",
     "generate:assets": "node ./scripts/generate-assets.js",
     "build:apk": "npx eas-cli@latest build --platform android --profile preview",
-    "landing:serve": "node ./scripts/serve-landing.js"
+    "landing:serve": "node ./scripts/serve-landing.js",
+    "eas-build-post-install": "node node_modules/react-native-executorch/scripts/download-libs.js"
+  },
+  "react-native-executorch": {
+    "features": [
+      "llm"
+    ]
   },
   "private": true
 }

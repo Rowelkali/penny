@@ -106,14 +106,14 @@
         resolvedApkUrl ||
         (await detectFileAvailability(
           cfg.APK_EXTERNAL_URL,
-          cfg.APK_LOCAL_PATH || './downloads/penny-v1.1.0.apk',
+          cfg.APK_LOCAL_PATH || './downloads/penny-v1.2.0.apk',
           apkStatusPill,
           'Android APK ready',
           'Build APK to enable download'
         ));
       if (url) {
         resolvedApkUrl = url;
-        triggerDownload(url, cfg.APK_FILENAME || 'penny-v1.1.0.apk');
+        triggerDownload(url, cfg.APK_FILENAME || 'penny-v1.2.0.apk');
       } else if (apkModal) {
         apkModal.hidden = false;
       }
@@ -126,14 +126,14 @@
         resolvedIpaUrl ||
         (await detectFileAvailability(
           cfg.IPA_EXTERNAL_URL,
-          cfg.IPA_LOCAL_PATH || './downloads/penny-v1.1.0.ipa',
+          cfg.IPA_LOCAL_PATH || './downloads/penny-v1.2.0.ipa',
           ipaStatusPill,
           'iPhone IPA ready',
           'iPhone IPA: Free GitHub Actions build'
         ));
       if (url) {
         resolvedIpaUrl = url;
-        triggerDownload(url, cfg.IPA_FILENAME || 'penny-v1.1.0.ipa');
+        triggerDownload(url, cfg.IPA_FILENAME || 'penny-v1.2.0.ipa');
       } else if (ipaModal) {
         ipaModal.hidden = false;
       }
@@ -198,7 +198,7 @@
   // Check both binaries on load
   detectFileAvailability(
     cfg.APK_EXTERNAL_URL,
-    cfg.APK_LOCAL_PATH || './downloads/penny-v1.1.0.apk',
+    cfg.APK_LOCAL_PATH || './downloads/penny-v1.2.0.apk',
     apkStatusPill,
     'Android APK ready',
     'Build APK to enable download'
@@ -208,7 +208,7 @@
 
   detectFileAvailability(
     cfg.IPA_EXTERNAL_URL,
-    cfg.IPA_LOCAL_PATH || './downloads/penny-v1.1.0.ipa',
+    cfg.IPA_LOCAL_PATH || './downloads/penny-v1.2.0.ipa',
     ipaStatusPill,
     'iPhone IPA ready',
     'iPhone IPA: Free GitHub Actions build'

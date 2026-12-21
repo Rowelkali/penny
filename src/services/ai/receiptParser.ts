@@ -61,18 +61,96 @@ function toMinorUnits(raw: string): number | null {
   return Number.isSafeInteger(minor) ? minor : null;
 }
 
-function extractMoneyValues(line: string): number[] {
+function extractMoneyValues(line: string, opts: { allowBareIntegerCurrency?: boolean } = {}): number[] {
   const results: number[] = [];
-  const regex = /(?:₱|PHP|Php|\$|€|£|¥|\bP(?=\s*\d))?\s*(\d{1,3}(?:,\d{3})*(?:\.\d{2})|\d+\.\d{2})/g;
+  // Normalize OCR spaces around decimal dots ("350 . 00" -> "350.00")
+  const normalized = line.replace(/(\d)\s*\.\s*(\d{2})(?!\d)/g, '$1.$2');
+  const regex = opts.allowBareIntegerCurrency
+    ? /(?:₱|PHP|Php|\$|€|£|¥|\bP(?=\s*\d))?\s*(\d{1,3}(?:,\d{3})*(?:\.\d{2})|\d+\.\d{2})|(?:₱|PHP|Php|\$|€|£|¥|\bP\s*)(\d{1,3}(?:,\d{3})+|\d{2,7})\b/g
+    : /(?:₱|PHP|Php|\$|€|£|¥|\bP(?=\s*\d))?\s*(\d{1,3}(?:,\d{3})*(?:\.\d{2})|\d+\.\d{2})/g;
   let match: RegExpExecArray | null;
-  while ((match = regex.exec(line)) !== null) {
+  while ((match = regex.exec(normalized)) !== null) {
     // Skip percentages like "12.00%"
-    const after = line.slice(match.index + match[0].length).trimStart();
+    const after = normalized.slice(match.index + match[0].length).trimStart();
     if (after.startsWith('%')) continue;
-    const val = toMinorUnits(match[1] ?? '');
+    const rawNum = match[1] ?? match[2] ?? '';
+    const val = toMinorUnits(rawNum);
     if (val !== null) results.push(val);
   }
   return results;
+}
+
+/**
+ * Returns the minor-unit amount if the entire line is purely a monetary value
+ * (with optional leading currency symbol, minus sign, or trailing VAT marker like 'V'/'T').
+ */
+function parsePureMoneyLine(line: string): number | null {
+  const normalized = line
+    .trim()
+    .replace(/(\d)\s*\.\s*(\d{2})(?!\d)/g, '$1.$2')
+    .replace(/\s+[VTEXvt*#]$/g, '')
+    .trim();
+  const match =
+    /^[\-\u2212(]?\s*(?:₱|PHP|Php|\$|€|£|¥|P)?\s*(\d{1,3}(?:,\d{3})*\.\d{2}|\d+\.\d{2})\)?$/.exec(
+      normalized
+    );
+  if (match && match[1]) {
+    return toMinorUnits(match[1]);
+  }
+  // Allow currency-prefixed integer line like "₱ 350" or "PHP 500"
+  const intMatch = /^(?:₱|PHP|Php|\$|€|£|¥|P)\s*(\d{1,3}(?:,\d{3})+|\d{2,7})$/.exec(normalized);
+  if (intMatch && intMatch[1]) {
+    return toMinorUnits(intMatch[1]);
+  }
+  return null;
+}
+
+function isCurrencyOnlyLine(line: string): boolean {
+  return /^(?:₱|PHP|Php|\$|€|£|¥|P)$/i.test(line.trim());
+}
+
+type SummaryFieldKind =
+  | 'vatable_sales'
+  | 'vat_exempt'
+  | 'zero_rated'
+  | 'change'
+  | 'tendered'
+  | 'discount'
+  | 'service_charge'
+  | 'tax'
+  | 'subtotal'
+  | 'cash_bare'
+  | 'total_high'
+  | 'total_mid'
+  | 'total_low'
+  | 'amount_hint';
+
+function classifySummaryLabel(lower: string): SummaryFieldKind | null {
+  if (/\bvatable\s+sales\b/.test(lower)) return 'vatable_sales';
+  if (/\bvat\s+exempt/.test(lower)) return 'vat_exempt';
+  if (/\bzero[-\s]?rated\b/.test(lower)) return 'zero_rated';
+  if (/\b(?:change|sukli)\b/.test(lower) && !/\bservice\s+charge\b/.test(lower)) return 'change';
+  if (/\b(?:cash\s+tendered|amount\s+tendered|tendered)\b/.test(lower)) return 'tendered';
+  if (/\b(?:sc\/pwd\s+disc|senior\s+citizen\s+disc|pwd\s+disc|less\s*:?\s*disc|discount|disc\.?)\b/.test(lower)) {
+    return 'discount';
+  }
+  if (/\b(?:service\s+charge|s\.?c\.?)\b/.test(lower) && !/\bdiscount\b/.test(lower)) {
+    return 'service_charge';
+  }
+  if (/\b(?:vat\s+amount|12%\s*vat|output\s+vat|sales\s+tax|tax\s*:?)\b/.test(lower)) return 'tax';
+  if (/\b(?:sub\s*total|subtotal)\b/.test(lower)) return 'subtotal';
+  if (/^cash\b/.test(lower)) return 'cash_bare';
+  if (/\b(?:grand\s+total|total\s+amount\s+due|total\s+due|amount\s+due|balance\s+due|net\s+total|current\s+amount\s+due)\b/.test(lower)) {
+    return 'total_high';
+  }
+  if (/\b(?:total\s+sales|amount\s+received|total\s+received|you\s+received|total\s+paid|amount\s+paid|bill\s+amount|current\s+charges)\b/.test(lower)) {
+    return 'total_mid';
+  }
+  if (/(?:^|\s)total\b/.test(lower) && !/\b(?:qty|items?|count|lines?)\b/.test(lower)) {
+    return 'total_low';
+  }
+  if (/\b(?:amount|payment\s+amount)\b/.test(lower)) return 'amount_hint';
+  return null;
 }
 
 function extractCurrency(text: string, fallbackCurrency: string): { code: string; recognized: boolean } {
@@ -345,7 +423,7 @@ const CATEGORY_KEYWORDS: { categoryNames: string[]; patterns: RegExp[] }[] = [
   {
     categoryNames: ['Food', 'Dining', 'Groceries'],
     patterns: [
-      /\b(?:jollibee|mcdonald|kfc|chowking|mang\s+inasal|starbucks|coffee|cafe|bakery|bakeshop|restaurant|diner|ramen|pizza|burger|milk\s*tea|supermarket|grocery|puregold|sm\s+markets|robinsons\s+supermarket|savemore|s&r|landers|alfamart|7-?eleven|ministop|uncle\s+john)\b/i,
+      /\b(?:jollibee|mcdonald|kfc|chowking|mang\s+inasal|inasal|starbucks|coffee|cafe|bakery|bakeshop|restaurant|diner|ramen|pizza|burger|milk\s*tea|boba|zagu|supermarket|hypermarket|grocery|puregold|sm\s+markets|robinsons\s+supermarket|savemore|waltermart|landmark|allday|dali|osave|s&r|landers|alfamart|7-?eleven|ministop|uncle\s+john|manok|lechon|chon|chooks|baliwag|andok|sr\.?\s*pedro|silog|tapsi|pares|lugaw|kainan|karinderya|carinderia|eatery|grill|ihaw|bbq|kitchen|bistro|canteen|samgyup|goldilocks|red\s+ribbon|pan\s+de\s+manila|max'?s|shakey|greenwich|yellow\s+cab|bonchon|tokyo\s+tokyo|dunkin|krispy|donut|potato\s+corner|sisig|shawarma)\b/i,
     ],
   },
   {
@@ -527,6 +605,7 @@ export interface ParsedReceiptFields {
   paymentMethod: string | null;
   items: ReceiptLineItemDraft[];
   competingTotalsMinor: number[];
+  detectedAmountsMinor: number[];
   vatInclusiveHint: boolean;
   mathCheckPassed: boolean | null;
   warnings: string[];
@@ -573,80 +652,165 @@ export function parseReceiptTextDeterministic(
   let vatableSalesMinor: number | null = null;
   let vatExemptMinor: number | null = null;
 
+  const applySummaryValue = (kind: SummaryFieldKind, val: number | null) => {
+    switch (kind) {
+      case 'vatable_sales':
+        vatInclusiveHint = true;
+        if (val !== null) vatableSalesMinor = val;
+        break;
+      case 'vat_exempt':
+        vatInclusiveHint = true;
+        if (val !== null) vatExemptMinor = val;
+        break;
+      case 'zero_rated':
+        vatInclusiveHint = true;
+        break;
+      case 'change':
+        if (val !== null) changeMinor = val;
+        break;
+      case 'tendered':
+      case 'cash_bare':
+        if (val !== null) tenderedMinor = val;
+        break;
+      case 'discount':
+        if (val !== null) discountMinor = (discountMinor ?? 0) + val;
+        break;
+      case 'service_charge':
+        if (val !== null) serviceChargeMinor = val;
+        break;
+      case 'tax':
+        if (val !== null) taxMinor = val;
+        break;
+      case 'subtotal':
+        if (val !== null) subtotalMinor = val;
+        break;
+      case 'total_high':
+        if (val !== null && val > 0) totalCandidates.push({ value: val, priority: 100 });
+        break;
+      case 'total_mid':
+        if (val !== null && val > 0) totalCandidates.push({ value: val, priority: 90 });
+        break;
+      case 'total_low':
+        if (val !== null && val > 0) totalCandidates.push({ value: val, priority: 80 });
+        break;
+      case 'amount_hint':
+        if (val !== null && val > 0) totalCandidates.push({ value: val, priority: 70 });
+        break;
+    }
+  };
+
+  // Track lines already paired by column-block or adjacent lookahead/lookbehind
+  const consumedLabelLines = new Set<number>();
+  const consumedAmountLines = new Set<number>();
+
+  // Pass 1: Column-grouped OCR blocks (Apple Vision & ML Kit frequently output
+  // stacked label lines [TOTAL, CASH, CHANGE] followed by stacked amounts [385.00, 500.00, 115.00]).
   for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i] ?? '';
-    const lower = line.toLowerCase();
-    const amounts = extractMoneyValues(line);
-    const lastAmount = amounts.length > 0 ? (amounts[amounts.length - 1] ?? null) : null;
-
-    if (/\bvatable\s+sales\b/.test(lower)) {
-      vatInclusiveHint = true;
-      if (lastAmount !== null) vatableSalesMinor = lastAmount;
-      continue;
-    }
-    if (/\bvat\s+exempt/.test(lower)) {
-      vatInclusiveHint = true;
-      if (lastAmount !== null) vatExemptMinor = lastAmount;
-      continue;
-    }
-    if (/\bzero[-\s]?rated\b/.test(lower)) {
-      vatInclusiveHint = true;
-      continue;
+    if (consumedLabelLines.has(i)) continue;
+    const labelBlock: { lineIdx: number; kind: SummaryFieldKind }[] = [];
+    let j = i;
+    while (j < lines.length) {
+      const candidateLine = lines[j] ?? '';
+      const hasInlineMoney =
+        extractMoneyValues(candidateLine, { allowBareIntegerCurrency: true }).length > 0;
+      const kind = !hasInlineMoney ? classifySummaryLabel(candidateLine.toLowerCase()) : null;
+      if (kind && candidateLine.length <= 36) {
+        labelBlock.push({ lineIdx: j, kind });
+        j += 1;
+      } else {
+        break;
+      }
     }
 
-    if (/\b(?:change|sukli)\b/.test(lower) && !/\bservice\s+charge\b/.test(lower)) {
-      if (lastAmount !== null) changeMinor = lastAmount;
-      continue;
-    }
+    if (labelBlock.length >= 2) {
+      const valueBlock: { lineIdx: number; val: number }[] = [];
+      let k = j;
+      while (k < lines.length && valueBlock.length < labelBlock.length) {
+        const valLine = lines[k] ?? '';
+        if (isCurrencyOnlyLine(valLine)) {
+          k += 1;
+          continue;
+        }
+        const pure = parsePureMoneyLine(valLine);
+        if (pure !== null && !consumedAmountLines.has(k)) {
+          valueBlock.push({ lineIdx: k, val: pure });
+          k += 1;
+        } else {
+          break;
+        }
+      }
 
-    if (/\b(?:cash\s+tendered|amount\s+tendered|tendered)\b/.test(lower)) {
-      if (lastAmount !== null) tenderedMinor = lastAmount;
-      continue;
-    }
-
-    if (/\b(?:sc\/pwd\s+disc|senior\s+citizen\s+disc|pwd\s+disc|less\s*:?\s*disc|discount|disc\.?)\b/.test(lower)) {
-      if (lastAmount !== null) discountMinor = (discountMinor ?? 0) + lastAmount;
-      continue;
-    }
-
-    if (/\b(?:service\s+charge|s\.?c\.?)\b/.test(lower) && !/\bdiscount\b/.test(lower)) {
-      if (lastAmount !== null) serviceChargeMinor = lastAmount;
-      continue;
-    }
-
-    if (/\b(?:vat\s+amount|12%\s*vat|output\s+vat|sales\s+tax|tax\s*:?)\b/.test(lower)) {
-      if (lastAmount !== null) taxMinor = lastAmount;
-      continue;
-    }
-
-    if (/\b(?:sub\s*total|subtotal)\b/.test(lower)) {
-      if (lastAmount !== null) subtotalMinor = lastAmount;
-      continue;
-    }
-
-    // Bare "Cash   1,000.00" when accompanied by a Change line is cash tendered, not the total!
-    if (/^cash\b/.test(lower)) {
-      if (lastAmount !== null) tenderedMinor = lastAmount;
-      continue;
-    }
-
-    // Explicit final total candidates ranked by reliability
-    if (/\b(?:grand\s+total|total\s+amount\s+due|total\s+due|amount\s+due|balance\s+due|net\s+total|current\s+amount\s+due)\b/.test(lower)) {
-      if (lastAmount !== null && lastAmount > 0) totalCandidates.push({ value: lastAmount, priority: 100 });
-      continue;
-    }
-    if (/\b(?:total\s+sales|amount\s+received|total\s+received|you\s+received|total\s+paid|amount\s+paid|bill\s+amount|current\s+charges)\b/.test(lower)) {
-      if (lastAmount !== null && lastAmount > 0) totalCandidates.push({ value: lastAmount, priority: 90 });
-      continue;
-    }
-    if (/(?:^|\s)total\b/.test(lower) && !/\b(?:qty|items?|count|lines?)\b/.test(lower)) {
-      if (lastAmount !== null && lastAmount > 0) totalCandidates.push({ value: lastAmount, priority: 80 });
-      continue;
-    }
-    if (/\b(?:amount|payment\s+amount)\b/.test(lower) && lastAmount !== null && lastAmount > 0) {
-      totalCandidates.push({ value: lastAmount, priority: 70 });
+      if (valueBlock.length === labelBlock.length) {
+        for (let idx = 0; idx < labelBlock.length; idx += 1) {
+          const lbl = labelBlock[idx]!;
+          const amt = valueBlock[idx]!;
+          applySummaryValue(lbl.kind, amt.val);
+          consumedLabelLines.add(lbl.lineIdx);
+          consumedAmountLines.add(amt.lineIdx);
+        }
+        i = k - 1;
+      }
     }
   }
+
+  // Pass 2: Standard inline lines + adjacent split-line lookahead / lookbehind
+  for (let i = 0; i < lines.length; i += 1) {
+    if (consumedLabelLines.has(i) || consumedAmountLines.has(i)) continue;
+    const line = lines[i] ?? '';
+    const lower = line.toLowerCase();
+    const kind = classifySummaryLabel(lower);
+    if (!kind) continue;
+
+    const allowIntCurrency =
+      kind === 'total_high' ||
+      kind === 'total_mid' ||
+      kind === 'total_low' ||
+      kind === 'cash_bare' ||
+      kind === 'tendered' ||
+      kind === 'change';
+    const amounts = extractMoneyValues(line, { allowBareIntegerCurrency: allowIntCurrency });
+    let val = amounts.length > 0 ? (amounts[amounts.length - 1] ?? null) : null;
+
+    if (val === null) {
+      // Lookahead 1 (or 2 if next line is only currency symbol like "₱" / "PHP")
+      let nextIdx = i + 1;
+      if (nextIdx < lines.length && isCurrencyOnlyLine(lines[nextIdx] ?? '')) {
+        nextIdx += 1;
+      }
+      if (nextIdx < lines.length && !consumedAmountLines.has(nextIdx)) {
+        const nextVal = parsePureMoneyLine(lines[nextIdx] ?? '');
+        if (nextVal !== null) {
+          val = nextVal;
+          consumedAmountLines.add(nextIdx);
+        }
+      }
+      // Lookbehind 1 if nothing found ahead
+      if (val === null && i - 1 >= 0 && !consumedAmountLines.has(i - 1)) {
+        const prevVal = parsePureMoneyLine(lines[i - 1] ?? '');
+        if (prevVal !== null) {
+          val = prevVal;
+          consumedAmountLines.add(i - 1);
+        }
+      }
+    }
+
+    applySummaryValue(kind, val);
+  }
+
+  // Collect all plausible standalone receipt monetary amounts for quick-select chips & fallback
+  const plausibleSet = new Set<number>();
+  for (const line of lines) {
+    if (/\b(?:tin|tel|phone|mobile|min|ptu|sn|s\/n|serial|or\s*#|si\s*#|ref(?:erence)?\s*(?:no|#)|receipt\s*no|invoice\s*no|date|time|bir|permit|accred)\b/i.test(line)) {
+      continue;
+    }
+    const vals = extractMoneyValues(line, { allowBareIntegerCurrency: false });
+    for (const v of vals) {
+      if (v >= 100 && v <= 100_000_000) {
+        plausibleSet.add(v);
+      }
+    }
+  }
+  const detectedAmountsMinor = Array.from(plausibleSet).sort((a, b) => b - a).slice(0, 8);
 
   // Sort candidates by priority desc
   totalCandidates.sort((a, b) => b.priority - a.priority);
@@ -656,11 +820,21 @@ export function parseReceiptTextDeterministic(
   );
 
   let totalMinor: number | null = totalCandidates[0]?.value ?? null;
+  let totalEstimatedFallback = false;
 
   // Handle "Total Due" vs "Cash Tendered - Change" sanity check
   if (totalMinor === null && tenderedMinor !== null && changeMinor !== null && tenderedMinor > changeMinor) {
     totalMinor = tenderedMinor - changeMinor;
     warnings.push('Total was inferred from Cash Tendered minus Change. Please verify.');
+  }
+
+  // Smart fallback: when no labeled total was found, suggest largest plausible detected amount
+  if (totalMinor === null && detectedAmountsMinor.length > 0) {
+    totalMinor = detectedAmountsMinor[0] ?? null;
+    totalEstimatedFallback = true;
+    warnings.push(
+      'Total was estimated from detected receipt amounts — please verify before saving.'
+    );
   }
 
   if (distinctTopTotals.length > 1) {
@@ -725,6 +899,8 @@ export function parseReceiptTextDeterministic(
   if (totalMinor === null || totalMinor <= 0) {
     missingFields.push('total');
     warnings.push('Could not identify a clear final total on this document.');
+  } else if (totalEstimatedFallback) {
+    missingFields.push('total');
   }
   if (!transactionDate) {
     missingFields.push('transaction_date');
@@ -755,6 +931,7 @@ export function parseReceiptTextDeterministic(
     paymentMethod,
     items,
     competingTotalsMinor: distinctTopTotals,
+    detectedAmountsMinor,
     vatInclusiveHint,
     mathCheckPassed,
     warnings,
@@ -958,6 +1135,7 @@ export function validateAndReconcileExtraction(params: ReconcileParams): Receipt
     warnings: uniqueWarnings,
     mathCheckPassed: det.mathCheckPassed,
     competingTotalsMinor: det.competingTotalsMinor,
+    detectedAmountsMinor: det.detectedAmountsMinor,
     confidence,
     duplicates,
   };

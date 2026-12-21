@@ -8,11 +8,25 @@ import type {
 import { getOcrEngineInfo } from './ocrEngine';
 import { parseAndValidateAiJson } from './receiptSchemas';
 
+interface ExecutorchLLMConfig {
+  readonly modelPath: string | readonly string[];
+  readonly tokenizerPath: string;
+  readonly tokenizerConfigPath: string;
+}
+
+interface ExecutorchLLMGroup {
+  readonly DEFAULT?: ExecutorchLLMConfig;
+  readonly XNNPACK_8DA4W?: ExecutorchLLMConfig;
+  readonly XNNPACK_8DA8W?: ExecutorchLLMConfig;
+  readonly XNNPACK_SPINQUANT?: ExecutorchLLMConfig;
+}
+
 interface ExecutorchModule {
   download?: (
     source: unknown,
     options?: { onProgress?: (progress: number) => void; signal?: AbortSignal }
   ) => Promise<unknown>;
+  getResourceCachePath?: (source: string) => string;
   createLLMChatSession?: (
     config: unknown,
     options?: Record<string, unknown>
@@ -24,23 +38,116 @@ interface ExecutorchModule {
     dispose: () => void;
   }>;
   models?: {
-    llm?: Record<string, unknown>;
+    llm?: Record<string, ExecutorchLLMGroup | ExecutorchLLMConfig>;
   };
 }
 
-function loadExecutorch(): ExecutorchModule | null {
+function isUnsupportedHostRuntime(): boolean {
   try {
-    // Dynamic require so Expo Go, Jest/Node, and standard builds work without errors.
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const pkgName = 'react-native-executorch';
-    const mod = require(pkgName) as ExecutorchModule;
-    if (mod && typeof mod.createLLMChatSession === 'function') {
-      return mod;
+    // Jest / Node environment
+    if (typeof process !== 'undefined' && process.env?.JEST_WORKER_ID) {
+      return true;
     }
-    return null;
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const rn = require('react-native') as {
+      Platform?: { OS?: string };
+      TurboModuleRegistry?: { get?: (name: string) => unknown };
+    };
+    if (rn.Platform?.OS === 'web') return true;
+
+    // Check Expo Go (`storeClient`) before touching native TurboModules
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const constantsMod = require('expo-constants') as {
+        default?: { executionEnvironment?: string };
+        executionEnvironment?: string;
+      };
+      const execEnv =
+        constantsMod.default?.executionEnvironment ?? constantsMod.executionEnvironment;
+      if (execEnv === 'storeClient') return true;
+    } catch {
+      // ignore if expo-constants unavailable
+    }
+
+    // Verify native dependency is linked in this binary before evaluating ExecuTorch
+    if (rn.TurboModuleRegistry?.get) {
+      const blobModule = rn.TurboModuleRegistry.get('ReactNativeBlobUtil');
+      if (!blobModule) return true;
+    }
+
+    return false;
   } catch {
+    return true;
+  }
+}
+
+let cachedExecutorch: ExecutorchModule | null | undefined;
+
+function loadExecutorch(): ExecutorchModule | null {
+  if (cachedExecutorch !== undefined) return cachedExecutorch;
+  if (isUnsupportedHostRuntime()) {
+    cachedExecutorch = null;
     return null;
   }
+  try {
+    // Static literal require so Metro bundles ExecuTorch in APK/IPA builds.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const mod = require('react-native-executorch') as ExecutorchModule;
+    if (mod && typeof mod.createLLMChatSession === 'function') {
+      cachedExecutorch = mod;
+      return mod;
+    }
+    cachedExecutorch = null;
+    return null;
+  } catch {
+    cachedExecutorch = null;
+    return null;
+  }
+}
+
+function resolveModelConfig(
+  exec: ExecutorchModule,
+  executorchKey: string
+): ExecutorchLLMConfig | null {
+  const entry = exec.models?.llm?.[executorchKey];
+  if (!entry) return null;
+  if ('DEFAULT' in entry && entry.DEFAULT) {
+    return entry.DEFAULT;
+  }
+  if ('XNNPACK_8DA8W' in entry && entry.XNNPACK_8DA8W) {
+    return entry.XNNPACK_8DA8W;
+  }
+  if ('XNNPACK_8DA4W' in entry && entry.XNNPACK_8DA4W) {
+    return entry.XNNPACK_8DA4W;
+  }
+  if ('XNNPACK_SPINQUANT' in entry && entry.XNNPACK_SPINQUANT) {
+    return entry.XNNPACK_SPINQUANT;
+  }
+  if ('modelPath' in entry) {
+    return entry as ExecutorchLLMConfig;
+  }
+  return null;
+}
+
+function extractRemoteUrls(cfg: ExecutorchLLMConfig): string[] {
+  const urls: string[] = [];
+  if (Array.isArray(cfg.modelPath)) {
+    for (const u of cfg.modelPath) {
+      if (typeof u === 'string' && /^https?:\/\//.test(u)) urls.push(u);
+    }
+  } else if (typeof cfg.modelPath === 'string' && /^https?:\/\//.test(cfg.modelPath)) {
+    urls.push(cfg.modelPath);
+  }
+  if (typeof cfg.tokenizerPath === 'string' && /^https?:\/\//.test(cfg.tokenizerPath)) {
+    urls.push(cfg.tokenizerPath);
+  }
+  if (
+    typeof cfg.tokenizerConfigPath === 'string' &&
+    /^https?:\/\//.test(cfg.tokenizerConfigPath)
+  ) {
+    urls.push(cfg.tokenizerConfigPath);
+  }
+  return urls;
 }
 
 export interface ModelCatalogDefinition {
@@ -64,7 +171,7 @@ export const LOCAL_AI_MODEL_CATALOG: readonly ModelCatalogDefinition[] = [
     sizeBytes: 260 * 1024 * 1024,
     minRamGb: 3,
     description: 'Ultra-light on-device model for quick receipt parsing on older phones.',
-    executorchKey: 'SMOLLM2_1_360M_INSTRUCT',
+    executorchKey: 'SMOLLM2_360M',
   },
   {
     id: 'qwen25-05b-instruct',
@@ -75,7 +182,7 @@ export const LOCAL_AI_MODEL_CATALOG: readonly ModelCatalogDefinition[] = [
     minRamGb: 4,
     description: 'Recommended balance of speed, accuracy, and structured JSON reliability.',
     recommended: true,
-    executorchKey: 'QWEN2_5_0_5B_INSTRUCT',
+    executorchKey: 'QWEN2_5_0_5B',
   },
   {
     id: 'llama32-1b-spinquant',
@@ -85,16 +192,115 @@ export const LOCAL_AI_MODEL_CATALOG: readonly ModelCatalogDefinition[] = [
     sizeBytes: 780 * 1024 * 1024,
     minRamGb: 6,
     description: 'Highest local accuracy for messy receipts and natural-language Q&A.',
-    executorchKey: 'LLAMA3_2_1B_SPINQUANT',
+    executorchKey: 'LLAMA3_2_1B',
   },
 ];
 
-// In-memory state for active runtime downloads/installed models (never auto-downloads).
+// Cached installation & active download status (hydrated from disk via syncInstalledModelsFromDisk)
 const installedModelIds = new Set<string>();
 const downloadProgressMap = new Map<string, number>();
 
 export function isExecutorchRuntimeLinked(): boolean {
   return loadExecutorch() !== null;
+}
+
+async function checkFileExists(pathOrUri: string): Promise<boolean> {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const blobUtilMod = require('react-native-blob-util') as {
+      default?: { fs?: { exists?: (p: string) => Promise<boolean> } };
+      fs?: { exists?: (p: string) => Promise<boolean> };
+    };
+    const fsApi = blobUtilMod.default?.fs ?? blobUtilMod.fs;
+    if (fsApi?.exists) {
+      const normalized = pathOrUri.replace(/^file:\/\//, '');
+      return await fsApi.exists(normalized);
+    }
+  } catch {
+    // fallback to expo-file-system
+  }
+
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const expoFs = require('expo-file-system') as {
+      File?: new (uri: string) => { exists: boolean };
+    };
+    if (expoFs.File) {
+      const uri = pathOrUri.startsWith('file://') ? pathOrUri : `file://${pathOrUri}`;
+      return new expoFs.File(uri).exists;
+    }
+  } catch {
+    // ignore
+  }
+  return false;
+}
+
+async function unlinkFile(pathOrUri: string): Promise<void> {
+  const normalized = pathOrUri.replace(/^file:\/\//, '');
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const blobUtilMod = require('react-native-blob-util') as {
+      default?: { fs?: { exists?: (p: string) => Promise<boolean>; unlink?: (p: string) => Promise<void> } };
+      fs?: { exists?: (p: string) => Promise<boolean>; unlink?: (p: string) => Promise<void> };
+    };
+    const fsApi = blobUtilMod.default?.fs ?? blobUtilMod.fs;
+    if (fsApi?.exists && fsApi?.unlink) {
+      if (await fsApi.exists(normalized)) {
+        await fsApi.unlink(normalized);
+        return;
+      }
+    }
+  } catch {
+    // fallback to expo-file-system
+  }
+
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const expoFs = require('expo-file-system') as {
+      File?: new (uri: string) => { exists: boolean; delete: () => void };
+    };
+    if (expoFs.File) {
+      const uri = pathOrUri.startsWith('file://') ? pathOrUri : `file://${pathOrUri}`;
+      const f = new expoFs.File(uri);
+      if (f.exists) f.delete();
+    }
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * Inspects ExecuTorch's persistent on-device cache directory so models downloaded
+ * in previous sessions remain recognized as installed immediately after restart.
+ */
+export async function syncInstalledModelsFromDisk(): Promise<string[]> {
+  const exec = loadExecutorch();
+  if (!exec?.getResourceCachePath) return Array.from(installedModelIds);
+
+  for (const def of LOCAL_AI_MODEL_CATALOG) {
+    const cfg = resolveModelConfig(exec, def.executorchKey);
+    if (!cfg) continue;
+    const urls = extractRemoteUrls(cfg);
+    if (urls.length === 0) continue;
+
+    let allPresent = true;
+    for (const url of urls) {
+      const localPath = exec.getResourceCachePath(url);
+      if (!(await checkFileExists(localPath))) {
+        allPresent = false;
+        break;
+      }
+    }
+
+    if (allPresent) {
+      installedModelIds.add(def.id);
+      downloadProgressMap.set(def.id, 1);
+    } else {
+      installedModelIds.delete(def.id);
+    }
+  }
+
+  return Array.from(installedModelIds);
 }
 
 export function getLocalAiModelCatalog(activeModelId: string | null): LocalAiModelInfo[] {
@@ -138,10 +344,10 @@ export function getLocalAiRuntimeStatus(activeModelId: string | null): LocalAiRu
     statusMessage = `Local LLM ready (${activeDef.name}) running 100% offline.`;
   } else if (executorchLinked) {
     statusMessage =
-      'ExecuTorch runtime is ready. Download an optional model below, or use Penny’s fast deterministic offline parser.';
+      'ExecuTorch native runtime is linked! Download an optional model below, or keep using Penny’s fast deterministic offline parser.';
   } else {
     statusMessage =
-      'Penny’s deterministic offline receipt parser is active. Optional ExecuTorch LLM models require a custom native build with react-native-executorch.';
+      'Penny’s deterministic offline receipt parser is active. Optional ExecuTorch LLM models require the installed APK/IPA build.';
   }
 
   return {
@@ -171,10 +377,10 @@ export async function downloadLocalAiModel(
     return {
       ok: false,
       message:
-        'ExecuTorch native runtime is not linked in this build. Penny continues to work fully offline using its deterministic receipt parser.',
+        'ExecuTorch native runtime is not linked in Expo Go. Install the Penny APK or IPA to download local LLM models.',
     };
   }
-  const modelConfig = exec.models.llm[def.executorchKey];
+  const modelConfig = resolveModelConfig(exec, def.executorchKey);
   if (!modelConfig) {
     return {
       ok: false,
@@ -206,8 +412,20 @@ export async function downloadLocalAiModel(
 }
 
 export function removeLocalAiModel(modelId: string): void {
+  const exec = loadExecutorch();
+  const def = LOCAL_AI_MODEL_CATALOG.find((m) => m.id === modelId);
   installedModelIds.delete(modelId);
   downloadProgressMap.delete(modelId);
+
+  if (exec?.getResourceCachePath && def) {
+    const cfg = resolveModelConfig(exec, def.executorchKey);
+    if (cfg) {
+      for (const url of extractRemoteUrls(cfg)) {
+        const localPath = exec.getResourceCachePath(url);
+        void unlinkFile(localPath);
+      }
+    }
+  }
 }
 
 function buildExtractionPrompt(
@@ -253,11 +471,18 @@ export async function runLocalAiReceiptExtraction(params: {
   }
 
   const def = LOCAL_AI_MODEL_CATALOG.find((m) => m.id === params.activeModelId);
-  if (!def || !installedModelIds.has(def.id)) {
+  if (!def) {
     return { aiOutput: null, warning: null };
   }
 
-  const modelConfig = exec.models.llm[def.executorchKey];
+  if (!installedModelIds.has(def.id)) {
+    await syncInstalledModelsFromDisk();
+    if (!installedModelIds.has(def.id)) {
+      return { aiOutput: null, warning: null };
+    }
+  }
+
+  const modelConfig = resolveModelConfig(exec, def.executorchKey);
   if (!modelConfig) {
     return { aiOutput: null, warning: null };
   }
@@ -279,7 +504,10 @@ export async function runLocalAiReceiptExtraction(params: {
     const result = await session.sendMessage(prompt);
     const assistantMsg = [...result.messages].reverse().find((m) => m.role === 'assistant');
     if (!assistantMsg?.content) {
-      return { aiOutput: null, warning: 'Local AI model returned no output; used deterministic parser.' };
+      return {
+        aiOutput: null,
+        warning: 'Local AI model returned no output; used deterministic parser.',
+      };
     }
     const validated = parseAndValidateAiJson(assistantMsg.content);
     if (!validated.ok) {
