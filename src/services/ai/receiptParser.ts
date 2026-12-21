@@ -137,7 +137,7 @@ function classifySummaryLabel(lower: string): SummaryFieldKind | null {
   if (/\b(?:service\s+charge|s\.?c\.?)\b/.test(lower) && !/\bdiscount\b/.test(lower)) {
     return 'service_charge';
   }
-  if (/\b(?:vat\s+amount|12%\s*vat|output\s+vat|sales\s+tax|tax\s*:?)\b/.test(lower)) return 'tax';
+  if (/\b(?:vat\s+amount|12%\s*vat|output\s+vat|sales\s+tax|incl\.?\s*gst|gst\s+included|gst|tax\s*:?)\b/.test(lower)) return 'tax';
   if (/\b(?:sub\s*total|subtotal)\b/.test(lower)) return 'subtotal';
   if (/^cash\b/.test(lower)) return 'cash_bare';
   if (/\b(?:grand\s+total|total\s+amount\s+due|total\s+due|amount\s+due|balance\s+due|net\s+total|current\s+amount\s+due)\b/.test(lower)) {
@@ -157,7 +157,27 @@ function extractCurrency(text: string, fallbackCurrency: string): { code: string
   if (/₱|\bPHP\b|\bPhp\b|Philippine\s+Peso|\bP\s*\d{1,3}(?:,\d{3})*\.\d{2}/i.test(text)) {
     return { code: 'PHP', recognized: true };
   }
-  if (/\bUSD\b|\bUS\$\b|\$\s*\d{1,3}(?:,\d{3})*\.\d{2}/i.test(text)) {
+  const hasDollar = /\$/.test(text);
+  // Check specific regional dollar currencies before falling back to USD
+  if (
+    /\bAUD\b|\bA\$|\bAU\$/i.test(text) ||
+    (hasDollar && /\b(?:ABN\s*\d|Woolworths|Coles|Aldi|Bunnings|EFTPOS|GST\s+Incl|Incl\.?\s*GST|NSW|VIC|QLD|ACT)\b/i.test(text))
+  ) {
+    return { code: 'AUD', recognized: true };
+  }
+  if (
+    /\bSGD\b|\bS\$|\bSG\$/i.test(text) ||
+    (hasDollar && /\b(?:FairPrice|NTUC|Cold\s+Storage|NETS)\b/i.test(text))
+  ) {
+    return { code: 'SGD', recognized: true };
+  }
+  if (
+    /\bCAD\b|\bC\$|\bCA\$/i.test(text) ||
+    (hasDollar && /\b(?:Loblaws|Tim\s+Hortons|Shoppers\s+Drug\s+Mart|HST)\b/i.test(text))
+  ) {
+    return { code: 'CAD', recognized: true };
+  }
+  if (/\bUSD\b|\bUS\$|\$\s*\d{1,3}(?:,\d{3})*\.\d{2}/i.test(text)) {
     return { code: 'USD', recognized: true };
   }
   if (/\bEUR\b|€/i.test(text)) {
@@ -166,17 +186,14 @@ function extractCurrency(text: string, fallbackCurrency: string): { code: string
   if (/\bGBP\b|£/i.test(text)) {
     return { code: 'GBP', recognized: true };
   }
-  if (/\bSGD\b|\bS\$\b/i.test(text)) {
-    return { code: 'SGD', recognized: true };
-  }
   if (/\bJPY\b|¥/i.test(text)) {
     return { code: 'JPY', recognized: true };
   }
-  if (/\bAUD\b|\bA\$\b/i.test(text)) {
-    return { code: 'AUD', recognized: true };
+  if (/\bKRW\b|₩/i.test(text)) {
+    return { code: 'KRW', recognized: true };
   }
-  if (/\bCAD\b|\bC\$\b/i.test(text)) {
-    return { code: 'CAD', recognized: true };
+  if (/\bINR\b|₹/i.test(text)) {
+    return { code: 'INR', recognized: true };
   }
   // Check common Philippine receipt markers even without explicit symbol
   if (/\b(?:VATable\s+Sales|VAT\s+Exempt|SC\/PWD|BIR|TIN\s*:?\s*\d{3}-\d{3}-\d{3}|GCash|Maya|Meralco|Maynilad|SM\s+Supermarket|Jollibee|Puregold)\b/i.test(text)) {
@@ -293,7 +310,7 @@ function extractPaymentMethod(text: string): string | null {
   if (/\bshopeepay\b/i.test(text)) return 'ShopeePay';
   if (/\binstapay\b/i.test(text)) return 'InstaPay';
   if (/\bpesonet\b/i.test(text)) return 'PESONet';
-  if (/\b(?:visa|mastercard|credit\s+card|debit\s+card|card\s+payment|amex)\b/i.test(text)) return 'Card';
+  if (/\b(?:visa|mastercard|credit\s+card|debit\s+card|card\s+payment|amex|eftpos|apple\s+pay|google\s+pay|paywave|contactless)\b/i.test(text)) return 'Card';
   if (/\b(?:bank\s+transfer|online\s+transfer|bdo|bpi|unionbank|metrobank|landbank|gotyme|seabank)\b/i.test(text)) {
     return 'Bank Transfer';
   }
@@ -349,6 +366,16 @@ const EXPENSE_STRONG_PATTERNS = [
   /\byou\s+paid\b/i,
   /\bsuccessfully\s+paid\b/i,
   /\bsent\s+to\b/i,
+  /\bwoolworths\b/i,
+  /\bcoles\b/i,
+  /\baldi\b/i,
+  /\bwalmart\b/i,
+  /\btarget\b/i,
+  /\bcostco\b/i,
+  /\beftpos\b/i,
+  /\bgst\b/i,
+  /\bsub\s*total\b/i,
+  /\btotal\s+for\s+\d+\s+items?\b/i,
 ];
 
 export function classifyDocumentAndType(
@@ -423,7 +450,7 @@ const CATEGORY_KEYWORDS: { categoryNames: string[]; patterns: RegExp[] }[] = [
   {
     categoryNames: ['Food', 'Dining', 'Groceries'],
     patterns: [
-      /\b(?:jollibee|mcdonald|kfc|chowking|mang\s+inasal|inasal|starbucks|coffee|cafe|bakery|bakeshop|restaurant|diner|ramen|pizza|burger|milk\s*tea|boba|zagu|supermarket|hypermarket|grocery|puregold|sm\s+markets|robinsons\s+supermarket|savemore|waltermart|landmark|allday|dali|osave|s&r|landers|alfamart|7-?eleven|ministop|uncle\s+john|manok|lechon|chon|chooks|baliwag|andok|sr\.?\s*pedro|silog|tapsi|pares|lugaw|kainan|karinderya|carinderia|eatery|grill|ihaw|bbq|kitchen|bistro|canteen|samgyup|goldilocks|red\s+ribbon|pan\s+de\s+manila|max'?s|shakey|greenwich|yellow\s+cab|bonchon|tokyo\s+tokyo|dunkin|krispy|donut|potato\s+corner|sisig|shawarma)\b/i,
+      /\b(?:jollibee|mcdonald|kfc|chowking|mang\s+inasal|inasal|starbucks|coffee|cafe|bakery|bakeshop|restaurant|diner|ramen|pizza|burger|milk\s*tea|boba|zagu|supermarket|hypermarket|grocery|puregold|sm\s+markets|robinsons\s+supermarket|savemore|waltermart|landmark|allday|dali|osave|s&r|landers|alfamart|7-?eleven|ministop|uncle\s+john|manok|lechon|chon|chooks|baliwag|andok|sr\.?\s*pedro|silog|tapsi|pares|lugaw|kainan|karinderya|carinderia|eatery|grill|ihaw|bbq|kitchen|bistro|canteen|samgyup|goldilocks|red\s+ribbon|pan\s+de\s+manila|max'?s|shakey|greenwich|yellow\s+cab|bonchon|tokyo\s+tokyo|dunkin|krispy|donut|potato\s+corner|sisig|shawarma|woolworths|coles|aldi|walmart|costco|kroger|tesco|fairprice|cold\s+storage|fresh\s+market|sausage|noodle|energy\s+drink|bread|milk|chicken|beef)\b/i,
     ],
   },
   {
@@ -1078,6 +1105,7 @@ export function validateAndReconcileExtraction(params: ReconcileParams): Receipt
   );
 
   const currencySupported = SUPPORTED_CURRENCY_CODES.has(currencyCode.toUpperCase());
+  const currencyMismatch = currencyCode.toUpperCase() !== defaultCurrency.toUpperCase();
   const confidence = assessReceiptConfidence({
     ocrQualityScore: ocr.qualityScore,
     merchantName,
@@ -1086,6 +1114,7 @@ export function validateAndReconcileExtraction(params: ReconcileParams): Receipt
     transactionDate,
     currencyRecognized,
     currencySupported,
+    currencyMismatch,
     transactionTypeUncertain,
     scanMode,
     mathCheckPassed: det.mathCheckPassed,

@@ -111,22 +111,45 @@ function resolveModelConfig(
 ): ExecutorchLLMConfig | null {
   const entry = exec.models?.llm?.[executorchKey];
   if (!entry) return null;
-  if ('DEFAULT' in entry && entry.DEFAULT) {
-    return entry.DEFAULT;
+  // Prefer universal CPU XNNPACK variants over MLX/DEFAULT so iOS devices
+  // never hit MLX Error::InvalidProgram when loading quantized .pte models.
+  if ('XNNPACK_8DA4W' in entry && entry.XNNPACK_8DA4W) {
+    return entry.XNNPACK_8DA4W;
   }
   if ('XNNPACK_8DA8W' in entry && entry.XNNPACK_8DA8W) {
     return entry.XNNPACK_8DA8W;
   }
-  if ('XNNPACK_8DA4W' in entry && entry.XNNPACK_8DA4W) {
-    return entry.XNNPACK_8DA4W;
-  }
   if ('XNNPACK_SPINQUANT' in entry && entry.XNNPACK_SPINQUANT) {
     return entry.XNNPACK_SPINQUANT;
+  }
+  if ('DEFAULT' in entry && entry.DEFAULT) {
+    return entry.DEFAULT;
   }
   if ('modelPath' in entry) {
     return entry as ExecutorchLLMConfig;
   }
   return null;
+}
+
+function collectAllVariantUrls(exec: ExecutorchModule, executorchKey: string): string[] {
+  const entry = exec.models?.llm?.[executorchKey];
+  if (!entry) return [];
+  const urlSet = new Set<string>();
+  const addCfg = (cfg: unknown) => {
+    if (cfg && typeof cfg === 'object' && 'modelPath' in cfg) {
+      for (const u of extractRemoteUrls(cfg as ExecutorchLLMConfig)) {
+        urlSet.add(u);
+      }
+    }
+  };
+  if ('modelPath' in entry) {
+    addCfg(entry);
+  } else {
+    for (const val of Object.values(entry as Record<string, unknown>)) {
+      addCfg(val);
+    }
+  }
+  return Array.from(urlSet);
 }
 
 function extractRemoteUrls(cfg: ExecutorchLLMConfig): string[] {
@@ -418,12 +441,9 @@ export function removeLocalAiModel(modelId: string): void {
   downloadProgressMap.delete(modelId);
 
   if (exec?.getResourceCachePath && def) {
-    const cfg = resolveModelConfig(exec, def.executorchKey);
-    if (cfg) {
-      for (const url of extractRemoteUrls(cfg)) {
-        const localPath = exec.getResourceCachePath(url);
-        void unlinkFile(localPath);
-      }
+    for (const url of collectAllVariantUrls(exec, def.executorchKey)) {
+      const localPath = exec.getResourceCachePath(url);
+      void unlinkFile(localPath);
     }
   }
 }
@@ -517,13 +537,10 @@ export async function runLocalAiReceiptExtraction(params: {
       };
     }
     return { aiOutput: validated.data, warning: null };
-  } catch (err) {
+  } catch {
     return {
       aiOutput: null,
-      warning:
-        err instanceof Error
-          ? `Local AI unavailable (${err.message}); used deterministic parser.`
-          : 'Local AI failed; used deterministic parser.',
+      warning: 'Local LLM skipped on this device; parsed with Penny Smart Parser.',
     };
   } finally {
     try {

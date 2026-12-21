@@ -1,18 +1,30 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator,
   Image,
   Modal,
   Pressable,
   ScrollView,
+  StatusBar as RNStatusBar,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   View,
 } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
+import { StatusBar as ExpoStatusBar } from 'expo-status-bar';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import * as ImagePicker from 'expo-image-picker';
+import * as Haptics from 'expo-haptics';
+import Animated, {
+  Easing,
+  useAnimatedStyle,
+  useSharedValue,
+  withRepeat,
+  withSequence,
+  withTiming,
+} from 'react-native-reanimated';
+import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
 import { usePennyStore } from '@/store/usePennyStore';
 import { useThemePalette } from '@/hooks/useThemePalette';
 import { buildManualOcrResult, getOcrEngineInfo, recognizeReceiptImage } from '@/services/ai/ocrEngine';
@@ -23,6 +35,12 @@ import {
   preprocessReceiptImage,
 } from '@/services/ai/receiptImageService';
 import { validateAndReconcileExtraction } from '@/services/ai/receiptParser';
+import {
+  RECEIPT_CURRENCY_CODES,
+  convertMinorUnits,
+  formatExchangeRateLabel,
+  getDefaultExchangeRate,
+} from '@/services/currency/currencyConverter';
 import { FONT_FAMILY, FONT_SIZE, RADIUS, SHADOW, SPACING } from '@/theme';
 import type {
   ReceiptAnalysisResult,
@@ -56,6 +74,108 @@ const SCAN_MODES: { key: ScanMode; label: string }[] = [
   { key: 'income', label: 'Income' },
 ];
 
+const PROCESSING_STEPS = [
+  'Optimizing receipt image',
+  'Reading text on-device (OCR)',
+  'Extracting totals & currency',
+  'Checking duplicates & confidence',
+] as const;
+
+function classifyAspectLabel(width: number, height: number): string {
+  if (width <= 0 || height <= 0) return 'Full Frame';
+  const ratio = height / width;
+  if (ratio >= 1.9) return 'Tall Receipt • Full Frame';
+  if (ratio <= 0.85) return 'Wide Receipt • Full Frame';
+  return 'Standard • Full Frame';
+}
+
+function formatRateInput(rate: number): string {
+  if (!Number.isFinite(rate) || rate <= 0) return '1';
+  return rate >= 10 ? rate.toFixed(2) : rate.toFixed(4).replace(/0+$/, '').replace(/\.$/, '');
+}
+
+/**
+ * 60fps sweeping bright-yellow laser bar with soft glowing trail.
+ */
+function LaserScanBeam({ height, active }: { height: number; active: boolean }) {
+  const progress = useSharedValue(0);
+
+  useEffect(() => {
+    if (!active || height <= 0) return;
+    progress.value = 0;
+    progress.value = withRepeat(
+      withTiming(1, { duration: 1900, easing: Easing.inOut(Easing.ease) }),
+      -1,
+      true
+    );
+  }, [active, height, progress]);
+
+  const beamStyle = useAnimatedStyle(() => {
+    const travel = Math.max(0, height - 38);
+    return {
+      transform: [{ translateY: progress.value * travel }],
+    };
+  }, [height]);
+
+  if (!active || height <= 0) return null;
+
+  return (
+    <Animated.View pointerEvents="none" style={[styles.laserWrap, beamStyle]}>
+      <Svg width="100%" height={36} viewBox="0 0 100 36" preserveAspectRatio="none">
+        <Defs>
+          <LinearGradient id="pennyLaserGlow" x1="0" y1="0" x2="0" y2="1">
+            <Stop offset="0%" stopColor="#FFF65C" stopOpacity="0" />
+            <Stop offset="48%" stopColor="#FFF65C" stopOpacity="0.28" />
+            <Stop offset="50%" stopColor="#FFF65C" stopOpacity="0.95" />
+            <Stop offset="52%" stopColor="#FFF65C" stopOpacity="0.28" />
+            <Stop offset="100%" stopColor="#FFF65C" stopOpacity="0" />
+          </LinearGradient>
+        </Defs>
+        <Rect x="0" y="0" width="100" height="36" fill="url(#pennyLaserGlow)" />
+      </Svg>
+      <View style={styles.laserCoreLine} />
+    </Animated.View>
+  );
+}
+
+/**
+ * Gently pulsing corner brackets for the camera receipt frame.
+ */
+function AnimatedCornerFrame({
+  accentColor,
+  children,
+}: {
+  accentColor: string;
+  children?: React.ReactNode;
+}) {
+  const scale = useSharedValue(1);
+
+  useEffect(() => {
+    scale.value = withRepeat(
+      withSequence(
+        withTiming(1.018, { duration: 1200, easing: Easing.inOut(Easing.ease) }),
+        withTiming(1, { duration: 1200, easing: Easing.inOut(Easing.ease) })
+      ),
+      -1,
+      true
+    );
+  }, [scale]);
+
+  const animatedStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: scale.value }],
+  }));
+
+  return (
+    <Animated.View style={[styles.frameBox, animatedStyle]}>
+      <View style={[styles.corner, styles.cornerTL, { borderColor: accentColor }]} />
+      <View style={[styles.corner, styles.cornerTR, { borderColor: accentColor }]} />
+      <View style={[styles.corner, styles.cornerBL, { borderColor: accentColor }]} />
+      <View style={[styles.corner, styles.cornerBR, { borderColor: accentColor }]} />
+      {children}
+    </Animated.View>
+  );
+}
+
 export default function ScanReceiptScreen() {
   const palette = useThemePalette();
   const router = useRouter();
@@ -80,13 +200,20 @@ export default function ScanReceiptScreen() {
   const [scanMode, setScanMode] = useState<ScanMode>(initialMode);
   const [torch, setTorch] = useState(false);
 
+  // Measured frame height for smooth laser travel
+  const [frameHeight, setFrameHeight] = useState(380);
+  const [procImgHeight, setProcImgHeight] = useState(300);
+
   // Captured/imported image state
   const [originalUri, setOriginalUri] = useState<string | null>(null);
+  const [originalWidth, setOriginalWidth] = useState<number>(0);
+  const [originalHeight, setOriginalHeight] = useState<number>(0);
   const [workingUri, setWorkingUri] = useState<string | null>(null);
   const [workingWidth, setWorkingWidth] = useState<number>(0);
   const [workingHeight, setWorkingHeight] = useState<number>(0);
   const [imageHash, setImageHash] = useState<string | null>(null);
-  const [processingStage, setProcessingStage] = useState('Optimizing receipt image...');
+  const [processingStageIndex, setProcessingStageIndex] = useState(0);
+  const [processingLabel, setProcessingLabel] = useState<string>(PROCESSING_STEPS[0]);
 
   // Manual text fallback modal
   const [pasteModalOpen, setPasteModalOpen] = useState(false);
@@ -103,6 +230,8 @@ export default function ScanReceiptScreen() {
   const [txType, setTxType] = useState<TransactionType>('expense');
   const [amountInput, setAmountInput] = useState('');
   const [currencyCode, setCurrencyCode] = useState(settings.currencyCode);
+  const [convertCurrency, setConvertCurrency] = useState(false);
+  const [exchangeRateInput, setExchangeRateInput] = useState('1');
   const [txDate, setTxDate] = useState(getTodayString());
   const [categoryId, setCategoryId] = useState<string>('');
   const [walletId, setWalletId] = useState<string>('');
@@ -116,12 +245,60 @@ export default function ScanReceiptScreen() {
     [categories, txType]
   );
 
+  // Keep native status bar readable on dark camera step vs themed Light/Dark steps
+  const activeStatusBarStyle: 'light' | 'dark' =
+    step === 'capture' ? 'light' : palette.isDark ? 'light' : 'dark';
+
+  useEffect(() => {
+    RNStatusBar.setBarStyle(activeStatusBarStyle === 'light' ? 'light-content' : 'dark-content', true);
+    return () => {
+      RNStatusBar.setBarStyle(palette.isDark ? 'light-content' : 'dark-content', true);
+    };
+  }, [activeStatusBarStyle, palette.isDark]);
+
+  const appCurrency = settings.currencyCode.toUpperCase();
+  const normalizedReceiptCurrency = (currencyCode || appCurrency).trim().toUpperCase();
+  const isForeignCurrency = normalizedReceiptCurrency !== appCurrency;
+
+  const parsedRate = useMemo(() => {
+    const cleaned = exchangeRateInput.replace(/,/g, '').trim();
+    const num = Number(cleaned);
+    return Number.isFinite(num) && num > 0 ? num : null;
+  }, [exchangeRateInput]);
+
+  const rawReceiptMinor = useMemo(
+    () => parseAmountToMinor(amountInput, { allowZero: false, allowNegative: false }),
+    [amountInput]
+  );
+
+  const conversionPreview = useMemo(() => {
+    if (!isForeignCurrency || !convertCurrency || rawReceiptMinor === null) return null;
+    const effectiveRate =
+      parsedRate ?? getDefaultExchangeRate(normalizedReceiptCurrency, appCurrency);
+    return convertMinorUnits(rawReceiptMinor, normalizedReceiptCurrency, appCurrency, effectiveRate);
+  }, [isForeignCurrency, convertCurrency, rawReceiptMinor, parsedRate, normalizedReceiptCurrency, appCurrency]);
+
+  const selectReceiptCurrency = (nextCodeRaw: string) => {
+    const nextCode = nextCodeRaw.toUpperCase().slice(0, 5);
+    setCurrencyCode(nextCode);
+    const foreign = nextCode !== appCurrency;
+    setConvertCurrency(foreign);
+    setExchangeRateInput(foreign ? formatRateInput(getDefaultExchangeRate(nextCode, appCurrency)) : '1');
+  };
+
   const populateReview = (res: ReceiptAnalysisResult) => {
+    const detectedCurr = (res.currencyCode || appCurrency).toUpperCase();
+    const foreign = detectedCurr !== appCurrency;
+
     setAnalysis(res);
     setTitle(res.merchantName ?? '');
     setTxType(res.transactionType);
     setAmountInput(res.totalMinor ? minorToMajorInput(res.totalMinor) : '');
-    setCurrencyCode(res.currencyCode || settings.currencyCode);
+    setCurrencyCode(detectedCurr);
+    setConvertCurrency(foreign);
+    setExchangeRateInput(
+      foreign ? formatRateInput(getDefaultExchangeRate(detectedCurr, appCurrency)) : '1'
+    );
     setTxDate(res.transactionDate ?? getTodayString());
     const catPool = categories.filter((c) => c.type === res.transactionType && !c.isArchived);
     const defaultCat =
@@ -141,21 +318,30 @@ export default function ScanReceiptScreen() {
   }) => {
     setStep('processing');
     setFormError(null);
+    setProcessingStageIndex(0);
+    setProcessingLabel(PROCESSING_STEPS[0]);
 
     try {
       let finalImageUri = opts.imageUri ?? null;
       let computedHash: string | null = null;
 
       if (finalImageUri) {
-        setProcessingStage('Optimizing receipt image...');
-        const processed = await preprocessReceiptImage(finalImageUri, { maxWidth: 1800 });
+        const processed = await preprocessReceiptImage(finalImageUri, {
+          sourceWidth: workingWidth > 0 ? workingWidth : undefined,
+          sourceHeight: workingHeight > 0 ? workingHeight : undefined,
+          maxWidth: 1800,
+          maxHeight: 3600,
+        });
         finalImageUri = processed.uri;
         setWorkingUri(processed.uri);
+        setWorkingWidth(processed.width);
+        setWorkingHeight(processed.height);
         computedHash = await computeReceiptImageHash(processed.uri);
         setImageHash(computedHash);
       }
 
-      setProcessingStage('Running on-device text recognition...');
+      setProcessingStageIndex(1);
+      setProcessingLabel(PROCESSING_STEPS[1]);
       const ocr =
         opts.overrideText !== undefined && opts.overrideText !== null
           ? buildManualOcrResult(opts.overrideText)
@@ -163,7 +349,8 @@ export default function ScanReceiptScreen() {
             ? await recognizeReceiptImage(finalImageUri)
             : buildManualOcrResult('');
 
-      setProcessingStage('Extracting & validating financial fields...');
+      setProcessingStageIndex(2);
+      setProcessingLabel(PROCESSING_STEPS[2]);
       const { aiOutput, warning: aiWarning } = await runLocalAiReceiptExtraction({
         ocrText: ocr.text,
         scanMode,
@@ -173,7 +360,8 @@ export default function ScanReceiptScreen() {
         aiEnabled: settings.aiEnabled,
       });
 
-      setProcessingStage('Checking for duplicate receipts...');
+      setProcessingStageIndex(3);
+      setProcessingLabel(PROCESSING_STEPS[3]);
       const res = validateAndReconcileExtraction({
         aiOutput,
         ocr: aiWarning ? { ...ocr, warnings: [...ocr.warnings, aiWarning] } : ocr,
@@ -189,8 +377,9 @@ export default function ScanReceiptScreen() {
       });
 
       populateReview(res);
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
 
-      // Strict 6-point Auto-Save gate: only saves automatically when ALL checks pass!
+      // Strict Auto-Save gate (automatically blocked for foreign-currency receipts so users confirm rate)
       if (
         res.confidence.canAutoSave &&
         res.totalMinor !== null &&
@@ -199,7 +388,7 @@ export default function ScanReceiptScreen() {
         res.suggestedWalletId &&
         res.suggestedCategoryId
       ) {
-        setProcessingStage('Auto-saving verified transaction...');
+        setProcessingLabel('Auto-saving verified transaction...');
         const persistedPath =
           finalImageUri && settings.aiRetainReceiptImages
             ? await persistReceiptImage(finalImageUri)
@@ -250,10 +439,13 @@ export default function ScanReceiptScreen() {
 
   const handleCapturePhoto = async () => {
     if (!cameraRef.current) return;
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
     try {
-      const photo = await cameraRef.current.takePictureAsync({ quality: 0.9 });
+      const photo = await cameraRef.current.takePictureAsync({ quality: 0.95 });
       if (photo?.uri) {
         setOriginalUri(photo.uri);
+        setOriginalWidth(photo.width);
+        setOriginalHeight(photo.height);
         setWorkingUri(photo.uri);
         setWorkingWidth(photo.width);
         setWorkingHeight(photo.height);
@@ -270,14 +462,18 @@ export default function ScanReceiptScreen() {
       showToast('Photo library permission is required to import receipts.', 'warning');
       return;
     }
+    // allowsEditing: false ensures ANY receipt size & aspect ratio (long supermarket receipts,
+    // wide invoices, screenshots) imports completely uncropped without iOS 1:1 forcing.
     const result = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ['images'],
-      allowsEditing: true,
-      quality: 0.9,
+      allowsEditing: false,
+      quality: 1,
     });
     if (!result.canceled && result.assets && result.assets[0]) {
       const asset = result.assets[0];
       setOriginalUri(asset.uri);
+      setOriginalWidth(asset.width);
+      setOriginalHeight(asset.height);
       setWorkingUri(asset.uri);
       setWorkingWidth(asset.width);
       setWorkingHeight(asset.height);
@@ -288,7 +484,13 @@ export default function ScanReceiptScreen() {
   const handleRotate = async () => {
     if (!workingUri) return;
     try {
-      const res = await preprocessReceiptImage(workingUri, { rotateDegrees: 90, maxWidth: 1800 });
+      const res = await preprocessReceiptImage(workingUri, {
+        rotateDegrees: 90,
+        sourceWidth: workingWidth > 0 ? workingWidth : undefined,
+        sourceHeight: workingHeight > 0 ? workingHeight : undefined,
+        maxWidth: 1800,
+        maxHeight: 3600,
+      });
       setWorkingUri(res.uri);
       setWorkingWidth(res.width);
       setWorkingHeight(res.height);
@@ -297,11 +499,12 @@ export default function ScanReceiptScreen() {
     }
   };
 
-  const handleSmartCrop = async () => {
-    if (!workingUri || workingWidth < 100 || workingHeight < 100) return;
+  const handleTrimMargins = async () => {
+    if (!workingUri || workingWidth < 120 || workingHeight < 120) return;
     try {
-      const insetX = Math.round(workingWidth * 0.08);
-      const insetY = Math.round(workingHeight * 0.08);
+      // Gentle trim to keep headers and totals safe on tall receipts
+      const insetX = Math.round(workingWidth * 0.06);
+      const insetY = Math.round(workingHeight * 0.04);
       const res = await preprocessReceiptImage(workingUri, {
         crop: {
           originX: insetX,
@@ -309,20 +512,30 @@ export default function ScanReceiptScreen() {
           width: Math.max(100, workingWidth - insetX * 2),
           height: Math.max(100, workingHeight - insetY * 2),
         },
+        sourceWidth: workingWidth,
+        sourceHeight: workingHeight,
         maxWidth: 1800,
+        maxHeight: 3600,
       });
       setWorkingUri(res.uri);
       setWorkingWidth(res.width);
       setWorkingHeight(res.height);
-      showToast('Cropped closer to receipt frame', 'info');
+      showToast('Trimmed outer edges — full receipt preserved', 'info');
     } catch {
-      showToast('Could not crop image.', 'error');
+      showToast('Could not trim image.', 'error');
     }
+  };
+
+  const handleResetOriginal = () => {
+    if (!originalUri) return;
+    setWorkingUri(originalUri);
+    setWorkingWidth(originalWidth);
+    setWorkingHeight(originalHeight);
   };
 
   const handleSave = async () => {
     const trimmedTitle = title.trim();
-    const amountMinor = parseAmountToMinor(amountInput, {
+    const receiptAmtMinor = parseAmountToMinor(amountInput, {
       allowZero: false,
       allowNegative: false,
     });
@@ -331,7 +544,7 @@ export default function ScanReceiptScreen() {
       setFormError('Enter a merchant or transaction title.');
       return;
     }
-    if (amountMinor === null) {
+    if (receiptAmtMinor === null) {
       setFormError('Enter a valid positive transaction amount.');
       return;
     }
@@ -342,6 +555,34 @@ export default function ScanReceiptScreen() {
     if (!walletId) {
       setFormError('Select a wallet/account.');
       return;
+    }
+
+    let finalTxAmountMinor = receiptAmtMinor;
+    let finalNotes = notes.trim();
+
+    if (isForeignCurrency && convertCurrency) {
+      const cleanedRate = exchangeRateInput.replace(/,/g, '').trim();
+      const rate = Number(cleanedRate);
+      if (!Number.isFinite(rate) || rate <= 0) {
+        setFormError(`Enter a valid positive ${normalizedReceiptCurrency} → ${appCurrency} exchange rate.`);
+        return;
+      }
+      const converted = convertMinorUnits(
+        receiptAmtMinor,
+        normalizedReceiptCurrency,
+        appCurrency,
+        rate
+      );
+      finalTxAmountMinor = converted.convertedMinor;
+      const originalFormatted = formatCurrency(
+        receiptAmtMinor,
+        normalizedReceiptCurrency,
+        settings.locale
+      );
+      const auditLine = `Original: ${originalFormatted} ${normalizedReceiptCurrency} @ ${formatExchangeRateLabel(normalizedReceiptCurrency, appCurrency, converted.rateUsed)}`;
+      if (!finalNotes.includes(`Original: ${originalFormatted}`)) {
+        finalNotes = finalNotes ? `${finalNotes}\n${auditLine}` : auditLine;
+      }
     }
 
     setSaving(true);
@@ -357,12 +598,12 @@ export default function ScanReceiptScreen() {
         isAutoSaved: false,
         transaction: {
           title: trimmedTitle,
-          amountMinor,
+          amountMinor: finalTxAmountMinor,
           type: txType,
           categoryId,
           walletId,
           transactionDate: txDate,
-          notes: notes.trim() || null,
+          notes: finalNotes || null,
           recognitionConfidence: analysis?.confidence.score ?? null,
         },
         receipt: {
@@ -371,8 +612,8 @@ export default function ScanReceiptScreen() {
           merchantName: trimmedTitle,
           documentType: analysis?.documentType ?? 'unknown',
           transactionDate: txDate,
-          amountMinor,
-          currencyCode,
+          amountMinor: receiptAmtMinor,
+          currencyCode: normalizedReceiptCurrency,
           ocrText: analysis?.ocr.text ?? null,
           confidenceScore: analysis?.confidence.score ?? null,
           processingStatus: 'saved',
@@ -385,6 +626,7 @@ export default function ScanReceiptScreen() {
           })),
         },
       });
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
       router.back();
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Failed to save transaction.');
@@ -428,9 +670,11 @@ export default function ScanReceiptScreen() {
     const canUseCamera = Boolean(permission?.granted);
     return (
       <ScreenContainer edges={['top', 'bottom']} style={{ backgroundColor: '#0A0F1D' }}>
+        <ExpoStatusBar style="light" />
         <View style={styles.captureHeader}>
           <CircleIconButton
             icon="x"
+            iconColor="#FFFFFF"
             accessibilityLabel="Cancel scanner"
             onPress={() => router.back()}
           />
@@ -454,19 +698,34 @@ export default function ScanReceiptScreen() {
                 facing="back"
                 enableTorch={torch}
               />
-              {/* Receipt guidance frame overlay */}
+              {/* Subtle outer scrim + spacious receipt frame with live sweeping laser */}
               <View pointerEvents="none" style={styles.frameOverlay}>
-                <View style={styles.frameBox}>
-                  <View style={[styles.corner, styles.cornerTL, { borderColor: palette.primaryYellow }]} />
-                  <View style={[styles.corner, styles.cornerTR, { borderColor: palette.primaryYellow }]} />
-                  <View style={[styles.corner, styles.cornerBL, { borderColor: palette.primaryYellow }]} />
-                  <View style={[styles.corner, styles.cornerBR, { borderColor: palette.primaryYellow }]} />
+                <View
+                  style={styles.frameOuter}
+                  onLayout={(e) => {
+                    const h = Math.round(e.nativeEvent.layout.height);
+                    if (h > 40 && h !== frameHeight) setFrameHeight(h);
+                  }}
+                >
+                  <AnimatedCornerFrame accentColor={palette.primaryYellow}>
+                    <LaserScanBeam height={frameHeight} active />
+                  </AnimatedCornerFrame>
                 </View>
-                <Text style={styles.frameHint}>Align receipt inside the frame</Text>
+                <View style={styles.frameHintPill}>
+                  <AppIcon name="maximize-2" size={12} color={palette.primaryYellow} />
+                  <Text style={styles.frameHintText}>
+                    Supports short, long &amp; wide receipts
+                  </Text>
+                </View>
               </View>
             </>
           ) : (
-            <View style={[styles.permissionCard, { backgroundColor: palette.cardBg, borderColor: palette.cardBorder }]}>
+            <View
+              style={[
+                styles.permissionCard,
+                { backgroundColor: palette.cardBg, borderColor: palette.cardBorder },
+              ]}
+            >
               <AppIcon name="camera" size={34} color={palette.accentText} />
               <Text style={[styles.permTitle, { color: palette.primaryText }]}>
                 Camera Access Needed
@@ -507,7 +766,7 @@ export default function ScanReceiptScreen() {
             <View style={styles.sideActionCircle}>
               <AppIcon name="image" size={22} color="#FFFFFF" />
             </View>
-            <Text style={styles.sideActionLabel}>Gallery</Text>
+            <Text style={styles.sideActionLabel}>Any Size</Text>
           </Pressable>
 
           <Pressable
@@ -603,10 +862,17 @@ export default function ScanReceiptScreen() {
     );
   }
 
-  // STEP 2: Review Captured Photo (Rotate / Crop / Retake / Continue)
+  // STEP 2: Review Captured / Imported Photo (Any Size Preserved)
   if (step === 'preview') {
+    const isModified = Boolean(originalUri && workingUri && workingUri !== originalUri);
+    const dimsText =
+      workingWidth > 0 && workingHeight > 0
+        ? `${workingWidth} × ${workingHeight} px • ${classifyAspectLabel(workingWidth, workingHeight)}`
+        : 'Full Receipt • Any Size Supported';
+
     return (
       <ScreenContainer edges={['top', 'bottom']}>
+        <ExpoStatusBar style={activeStatusBarStyle} />
         <View style={styles.header}>
           <CircleIconButton
             icon="chevron-left"
@@ -615,6 +881,20 @@ export default function ScanReceiptScreen() {
           />
           <Text style={[styles.title, { color: palette.primaryText }]}>Review Photo</Text>
           <View style={styles.spacer} />
+        </View>
+
+        <View style={styles.previewMetaWrap}>
+          <View
+            style={[
+              styles.previewMetaPill,
+              { backgroundColor: palette.cardBg, borderColor: palette.cardBorder },
+            ]}
+          >
+            <AppIcon name="check-circle" size={13} color={palette.income} />
+            <Text style={[styles.previewMetaText, { color: palette.secondaryText }]}>
+              {dimsText}
+            </Text>
+          </View>
         </View>
 
         <View style={styles.previewStage}>
@@ -630,27 +910,27 @@ export default function ScanReceiptScreen() {
             }}
             style={[styles.toolPill, { backgroundColor: palette.cardBg, borderColor: palette.cardBorder }]}
           >
-            <AppIcon name="rotate-cw" size={16} color={palette.primaryText} />
+            <AppIcon name="rotate-cw" size={15} color={palette.primaryText} />
             <Text style={[styles.toolPillText, { color: palette.primaryText }]}>Rotate 90°</Text>
           </Pressable>
           <Pressable
             onPress={() => {
-              void handleSmartCrop();
+              void handleTrimMargins();
             }}
             style={[styles.toolPill, { backgroundColor: palette.cardBg, borderColor: palette.cardBorder }]}
           >
-            <AppIcon name="crop" size={16} color={palette.primaryText} />
-            <Text style={[styles.toolPillText, { color: palette.primaryText }]}>Crop</Text>
+            <AppIcon name="crop" size={15} color={palette.primaryText} />
+            <Text style={[styles.toolPillText, { color: palette.primaryText }]}>Trim Margins</Text>
           </Pressable>
-          <Pressable
-            onPress={() => {
-              if (originalUri) setWorkingUri(originalUri);
-            }}
-            style={[styles.toolPill, { backgroundColor: palette.cardBg, borderColor: palette.cardBorder }]}
-          >
-            <AppIcon name="rotate-ccw" size={16} color={palette.primaryText} />
-            <Text style={[styles.toolPillText, { color: palette.primaryText }]}>Reset</Text>
-          </Pressable>
+          {isModified && (
+            <Pressable
+              onPress={handleResetOriginal}
+              style={[styles.toolPill, { backgroundColor: palette.cardBg, borderColor: palette.cardBorder }]}
+            >
+              <AppIcon name="rotate-ccw" size={15} color={palette.primaryText} />
+              <Text style={[styles.toolPillText, { color: palette.primaryText }]}>Reset</Text>
+            </Pressable>
+          )}
         </View>
 
         <View style={styles.previewFooter}>
@@ -668,7 +948,7 @@ export default function ScanReceiptScreen() {
           >
             <AppIcon name="sparkles" size={18} color={palette.onYellow} />
             <Text style={[styles.primaryBtnText, { color: palette.onYellow }]}>
-              Recognize Receipt
+              Scan Receipt
             </Text>
           </Pressable>
         </View>
@@ -676,18 +956,93 @@ export default function ScanReceiptScreen() {
     );
   }
 
-  // STEP 3: Offline Processing
+  // STEP 3: Animated Offline Processing
   if (step === 'processing') {
     return (
       <ScreenContainer edges={['top', 'bottom']}>
+        <ExpoStatusBar style={activeStatusBarStyle} />
         <View style={styles.processingWrap}>
-          <ActivityIndicator size="large" color={palette.primaryYellow} />
+          <View
+            style={[
+              styles.processingFrame,
+              {
+                borderColor: palette.isDark ? 'rgba(255,246,92,0.55)' : palette.cardBorder,
+                backgroundColor: '#0A0F1D',
+              },
+            ]}
+            onLayout={(e) => {
+              const h = Math.round(e.nativeEvent.layout.height);
+              if (h > 40 && h !== procImgHeight) setProcImgHeight(h);
+            }}
+          >
+            {workingUri ? (
+              <Image
+                source={{ uri: workingUri }}
+                resizeMode="contain"
+                style={StyleSheet.absoluteFill}
+              />
+            ) : (
+              <View style={styles.processingPlaceholder}>
+                <AppIcon name="receipt" size={48} color={palette.primaryYellow} />
+              </View>
+            )}
+            <View pointerEvents="none" style={styles.processingTint} />
+            <LaserScanBeam height={procImgHeight} active />
+          </View>
+
           <Text style={[styles.processingTitle, { color: palette.primaryText }]}>
-            Penny AI is analyzing...
+            Penny AI is scanning...
           </Text>
           <Text style={[styles.processingSub, { color: palette.secondaryText }]}>
-            {processingStage}
+            {processingLabel}
           </Text>
+
+          {/* 4-Step Live Checklist */}
+          <View
+            style={[
+              styles.stepsCard,
+              { backgroundColor: palette.cardBg, borderColor: palette.cardBorder },
+            ]}
+          >
+            {PROCESSING_STEPS.map((label, idx) => {
+              const done = idx < processingStageIndex;
+              const current = idx === processingStageIndex;
+              return (
+                <View key={label} style={styles.stepRow}>
+                  <View
+                    style={[
+                      styles.stepDot,
+                      {
+                        backgroundColor: done
+                          ? palette.income
+                          : current
+                            ? palette.primaryYellow
+                            : palette.elevatedSurface,
+                      },
+                    ]}
+                  >
+                    {done ? (
+                      <AppIcon name="check" size={11} color="#FFFFFF" strokeWidth={3} />
+                    ) : current ? (
+                      <View style={styles.stepDotInner} />
+                    ) : null}
+                  </View>
+                  <Text
+                    style={[
+                      styles.stepLabel,
+                      {
+                        color: done || current ? palette.primaryText : palette.mutedText,
+                        fontFamily: current ? FONT_FAMILY.semiBold : FONT_FAMILY.regular,
+                      },
+                    ]}
+                  >
+                    {label}
+                  </Text>
+                </View>
+              );
+            })}
+          </View>
+
           <View style={[styles.localPill, { backgroundColor: palette.incomeBg }]}>
             <AppIcon name="shield-check" size={14} color={palette.income} />
             <Text style={[styles.localPillText, { color: palette.income }]}>
@@ -699,7 +1054,7 @@ export default function ScanReceiptScreen() {
     );
   }
 
-  // STEP 4: AI Review & Confirm
+  // STEP 4: AI Review & Confirm (with Currency Conversion)
   const conf = analysis?.confidence;
   const confColor =
     conf?.level === 'high'
@@ -708,8 +1063,17 @@ export default function ScanReceiptScreen() {
         ? palette.warning
         : palette.expense;
 
+  const saveButtonLabel = saving
+    ? 'Saving...'
+    : conversionPreview
+      ? `Save ${formatCurrency(conversionPreview.convertedMinor, appCurrency, settings.locale)}`
+      : analysis?.duplicates.hasPotentialDuplicate
+        ? 'Save Separately'
+        : 'Confirm & Save';
+
   return (
     <ScreenContainer edges={['top', 'bottom']}>
+      <ExpoStatusBar style={activeStatusBarStyle} />
       <View style={styles.header}>
         <CircleIconButton icon="x" accessibilityLabel="Cancel" onPress={() => router.back()} />
         <Text style={[styles.title, { color: palette.primaryText }]}>Review Recognition</Text>
@@ -729,7 +1093,7 @@ export default function ScanReceiptScreen() {
           ]}
         >
           {workingUri ? (
-            <Image source={{ uri: workingUri }} style={styles.reviewThumb} />
+            <Image source={{ uri: workingUri }} resizeMode="cover" style={styles.reviewThumb} />
           ) : (
             <View style={[styles.reviewThumbFallback, { backgroundColor: palette.elevatedSurface }]}>
               <AppIcon name="receipt" size={24} color={palette.accentText} />
@@ -778,7 +1142,7 @@ export default function ScanReceiptScreen() {
               Matches “{analysis.duplicates.matches[0].title}” (
               {formatCurrency(
                 analysis.duplicates.matches[0].amountMinor,
-                currencyCode,
+                appCurrency,
                 settings.locale
               )}{' '}
               on {analysis.duplicates.matches[0].transactionDate}) —{' '}
@@ -902,7 +1266,7 @@ export default function ScanReceiptScreen() {
           <View style={styles.rowTwo}>
             <View style={{ flex: 1.6 }}>
               <Text style={[styles.fieldLabel, { color: palette.secondaryText }]}>
-                Total Amount
+                Receipt Total ({normalizedReceiptCurrency})
               </Text>
               <TextInput
                 value={amountInput}
@@ -925,10 +1289,11 @@ export default function ScanReceiptScreen() {
               <Text style={[styles.fieldLabel, { color: palette.secondaryText }]}>Currency</Text>
               <TextInput
                 value={currencyCode}
-                onChangeText={(v) => setCurrencyCode(v.toUpperCase().slice(0, 5))}
+                onChangeText={selectReceiptCurrency}
                 autoCapitalize="characters"
                 style={[
                   styles.input,
+                  styles.amountInput,
                   {
                     backgroundColor: palette.cardBgMuted,
                     color: palette.primaryText,
@@ -938,6 +1303,142 @@ export default function ScanReceiptScreen() {
               />
             </View>
           </View>
+
+          {/* Quick Currency Selector Chips */}
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.pickerRow}
+          >
+            {RECEIPT_CURRENCY_CODES.map((code) => {
+              const active = normalizedReceiptCurrency === code;
+              return (
+                <Pressable
+                  key={`curr-${code}`}
+                  onPress={() => selectReceiptCurrency(code)}
+                  style={[
+                    styles.selectChip,
+                    {
+                      backgroundColor: active ? palette.primaryYellow : palette.cardBgMuted,
+                      borderColor: active ? palette.primaryYellow : palette.cardBorder,
+                    },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.selectChipText,
+                      { color: active ? palette.onYellow : palette.primaryText },
+                    ]}
+                  >
+                    {code}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+
+          {/* Foreign-Currency Offline Conversion Card */}
+          {isForeignCurrency && (
+            <View
+              style={[
+                styles.convCard,
+                {
+                  backgroundColor: palette.isDark
+                    ? 'rgba(255, 246, 92, 0.08)'
+                    : 'rgba(29, 53, 87, 0.05)',
+                  borderColor: palette.isDark
+                    ? 'rgba(255, 246, 92, 0.45)'
+                    : 'rgba(29, 53, 87, 0.25)',
+                },
+              ]}
+            >
+              <View style={styles.convHeader}>
+                <View style={styles.convTitleWrap}>
+                  <AppIcon
+                    name="arrow-left-right"
+                    size={16}
+                    color={palette.accentText}
+                  />
+                  <Text style={[styles.convTitle, { color: palette.primaryText }]}>
+                    Convert {normalizedReceiptCurrency} → {appCurrency}
+                  </Text>
+                </View>
+                <Switch
+                  value={convertCurrency}
+                  onValueChange={setConvertCurrency}
+                  trackColor={{ false: palette.elevatedSurface, true: palette.primaryYellow }}
+                  thumbColor={convertCurrency ? palette.onYellow : palette.secondaryText}
+                />
+              </View>
+
+              {convertCurrency ? (
+                <>
+                  <View style={styles.convRateRow}>
+                    <Text style={[styles.convRateLabel, { color: palette.secondaryText }]}>
+                      1 {normalizedReceiptCurrency} =
+                    </Text>
+                    <TextInput
+                      value={exchangeRateInput}
+                      onChangeText={setExchangeRateInput}
+                      keyboardType="decimal-pad"
+                      style={[
+                        styles.convRateInput,
+                        {
+                          backgroundColor: palette.cardBg,
+                          color: palette.primaryText,
+                          borderColor: palette.cardBorder,
+                        },
+                      ]}
+                    />
+                    <Text style={[styles.convRateLabel, { color: palette.secondaryText }]}>
+                      {appCurrency}
+                    </Text>
+                    <Pressable
+                      onPress={() =>
+                        setExchangeRateInput(
+                          formatRateInput(
+                            getDefaultExchangeRate(normalizedReceiptCurrency, appCurrency)
+                          )
+                        )
+                      }
+                      style={[styles.resetRateChip, { backgroundColor: palette.elevatedSurface }]}
+                    >
+                      <Text style={[styles.resetRateText, { color: palette.primaryText }]}>
+                        Reset
+                      </Text>
+                    </Pressable>
+                  </View>
+
+                  <Text style={[styles.convHint, { color: palette.mutedText }]}>
+                    Offline reference rate • Tap to adjust if needed
+                  </Text>
+
+                  {rawReceiptMinor !== null && conversionPreview && (
+                    <View
+                      style={[
+                        styles.convPreviewBar,
+                        { backgroundColor: palette.cardBg, borderColor: palette.cardBorder },
+                      ]}
+                    >
+                      <Text style={[styles.convFromText, { color: palette.secondaryText }]}>
+                        {formatCurrency(rawReceiptMinor, normalizedReceiptCurrency, settings.locale)}{' '}
+                        {normalizedReceiptCurrency}
+                      </Text>
+                      <AppIcon name="arrow-right" size={14} color={palette.accentText} />
+                      <Text style={[styles.convToText, { color: palette.primaryText }]}>
+                        {formatCurrency(conversionPreview.convertedMinor, appCurrency, settings.locale)}{' '}
+                        {appCurrency}
+                      </Text>
+                    </View>
+                  )}
+                </>
+              ) : (
+                <Text style={[styles.convOffText, { color: palette.warning }]}>
+                  Conversion off — raw value will be recorded directly in {appCurrency}.
+                </Text>
+              )}
+            </View>
+          )}
 
           {analysis &&
             (analysis.competingTotalsMinor.length > 1 ||
@@ -990,7 +1491,7 @@ export default function ScanReceiptScreen() {
                               },
                             ]}
                           >
-                            {formatCurrency(amtMinor, currencyCode, settings.locale)}
+                            {formatCurrency(amtMinor, normalizedReceiptCurrency, settings.locale)}
                           </Text>
                         </Pressable>
                       );
@@ -1115,7 +1616,7 @@ export default function ScanReceiptScreen() {
                     {it.quantity}× {it.name}
                   </Text>
                   <Text style={[styles.itemAmt, { color: palette.secondaryText }]}>
-                    {formatCurrency(it.totalMinor, currencyCode, settings.locale)}
+                    {formatCurrency(it.totalMinor, normalizedReceiptCurrency, settings.locale)}
                   </Text>
                 </View>
               ))}
@@ -1164,12 +1665,8 @@ export default function ScanReceiptScreen() {
             style={[styles.primaryBtn, SHADOW.yellowGlow, { backgroundColor: palette.primaryYellow }]}
           >
             <AppIcon name="check" size={18} color={palette.onYellow} strokeWidth={2.6} />
-            <Text style={[styles.primaryBtnText, { color: palette.onYellow }]}>
-              {saving
-                ? 'Saving...'
-                : analysis?.duplicates.hasPotentialDuplicate
-                  ? 'Save Separately'
-                  : 'Confirm & Save'}
+            <Text numberOfLines={1} style={[styles.primaryBtnText, { color: palette.onYellow }]}>
+              {saveButtonLabel}
             </Text>
           </Pressable>
         </View>
@@ -1235,32 +1732,69 @@ const styles = StyleSheet.create({
     ...StyleSheet.absoluteFill,
     alignItems: 'center',
     justifyContent: 'center',
-    padding: SPACING.xl,
+    paddingHorizontal: SPACING.lg,
+    paddingVertical: SPACING.lg,
+    backgroundColor: 'rgba(6, 10, 20, 0.22)',
+  },
+  frameOuter: {
+    width: '90%',
+    height: '78%',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   frameBox: {
-    width: '86%',
-    height: '72%',
+    width: '100%',
+    height: '100%',
     position: 'relative',
+    overflow: 'hidden',
+    borderRadius: 16,
   },
   corner: {
     position: 'absolute',
-    width: 30,
-    height: 30,
+    width: 32,
+    height: 32,
     borderWidth: 3.5,
   },
-  cornerTL: { top: 0, left: 0, borderRightWidth: 0, borderBottomWidth: 0, borderTopLeftRadius: 12 },
-  cornerTR: { top: 0, right: 0, borderLeftWidth: 0, borderBottomWidth: 0, borderTopRightRadius: 12 },
-  cornerBL: { bottom: 0, left: 0, borderRightWidth: 0, borderTopWidth: 0, borderBottomLeftRadius: 12 },
-  cornerBR: { bottom: 0, right: 0, borderLeftWidth: 0, borderTopWidth: 0, borderBottomRightRadius: 12 },
-  frameHint: {
+  cornerTL: { top: 0, left: 0, borderRightWidth: 0, borderBottomWidth: 0, borderTopLeftRadius: 14 },
+  cornerTR: { top: 0, right: 0, borderLeftWidth: 0, borderBottomWidth: 0, borderTopRightRadius: 14 },
+  cornerBL: { bottom: 0, left: 0, borderRightWidth: 0, borderTopWidth: 0, borderBottomLeftRadius: 14 },
+  cornerBR: { bottom: 0, right: 0, borderLeftWidth: 0, borderTopWidth: 0, borderBottomRightRadius: 14 },
+  laserWrap: {
+    position: 'absolute',
+    top: 0,
+    left: 6,
+    right: 6,
+    height: 36,
+    justifyContent: 'center',
+  },
+  laserCoreLine: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    height: 2.5,
+    borderRadius: 2,
+    backgroundColor: '#FFF65C',
+    shadowColor: '#FFF65C',
+    shadowOffset: { width: 0, height: 0 },
+    shadowOpacity: 0.95,
+    shadowRadius: 8,
+  },
+  frameHintPill: {
     marginTop: SPACING.md,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: 'rgba(17,26,46,0.78)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.14)',
+    paddingHorizontal: 13,
+    paddingVertical: 6,
+    borderRadius: 99,
+  },
+  frameHintText: {
     color: '#FFFFFF',
     fontFamily: FONT_FAMILY.medium,
     fontSize: FONT_SIZE.xs,
-    backgroundColor: 'rgba(17,26,46,0.65)',
-    paddingHorizontal: 12,
-    paddingVertical: 5,
-    borderRadius: 99,
   },
   permissionCard: {
     width: '86%',
@@ -1397,12 +1931,32 @@ const styles = StyleSheet.create({
     fontFamily: FONT_FAMILY.bold,
     fontSize: FONT_SIZE.sm,
   },
+  previewMetaWrap: {
+    alignItems: 'center',
+    paddingHorizontal: SPACING.lg,
+    marginBottom: 4,
+  },
+  previewMetaPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    borderRadius: RADIUS.pill,
+    borderWidth: 1,
+  },
+  previewMetaText: {
+    fontFamily: FONT_FAMILY.medium,
+    fontSize: 11,
+  },
   previewStage: {
     flex: 1,
-    margin: SPACING.lg,
+    marginHorizontal: SPACING.lg,
+    marginVertical: SPACING.sm,
     borderRadius: RADIUS.xxl,
     overflow: 'hidden',
     backgroundColor: '#0A0F1D',
+    padding: 6,
   },
   previewImg: {
     width: '100%',
@@ -1410,6 +1964,7 @@ const styles = StyleSheet.create({
   },
   editToolsRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     justifyContent: 'center',
     gap: SPACING.xs,
     paddingHorizontal: SPACING.lg,
@@ -1419,7 +1974,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    paddingHorizontal: 14,
+    paddingHorizontal: 13,
     paddingVertical: 9,
     borderRadius: RADIUS.pill,
     borderWidth: 1,
@@ -1439,16 +1994,64 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: SPACING.sm,
-    padding: SPACING.xl,
+    padding: SPACING.lg,
+  },
+  processingFrame: {
+    width: '72%',
+    height: '42%',
+    borderRadius: RADIUS.xxl,
+    borderWidth: 1.5,
+    overflow: 'hidden',
+    position: 'relative',
+    marginBottom: SPACING.xs,
+  },
+  processingPlaceholder: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  processingTint: {
+    ...StyleSheet.absoluteFill,
+    backgroundColor: 'rgba(10, 15, 29, 0.24)',
   },
   processingTitle: {
     fontFamily: FONT_FAMILY.bold,
     fontSize: FONT_SIZE.xl,
-    marginTop: SPACING.xs,
+    marginTop: 4,
   },
   processingSub: {
-    fontFamily: FONT_FAMILY.regular,
+    fontFamily: FONT_FAMILY.medium,
     fontSize: FONT_SIZE.sm,
+    marginBottom: 4,
+  },
+  stepsCard: {
+    width: '100%',
+    borderRadius: RADIUS.xl,
+    borderWidth: 1,
+    paddingHorizontal: SPACING.md,
+    paddingVertical: SPACING.sm + 2,
+    gap: 10,
+  },
+  stepRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  stepDot: {
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  stepDotInner: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: '#111A2E',
+  },
+  stepLabel: {
+    fontSize: FONT_SIZE.xs,
   },
   localPill: {
     flexDirection: 'row',
@@ -1457,7 +2060,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: 7,
     borderRadius: RADIUS.pill,
-    marginTop: SPACING.sm,
+    marginTop: 4,
   },
   localPillText: {
     fontFamily: FONT_FAMILY.semiBold,
@@ -1478,12 +2081,13 @@ const styles = StyleSheet.create({
   },
   reviewThumb: {
     width: 56,
-    height: 70,
+    height: 74,
     borderRadius: RADIUS.md,
+    backgroundColor: '#0A0F1D',
   },
   reviewThumbFallback: {
     width: 56,
-    height: 70,
+    height: 74,
     borderRadius: RADIUS.md,
     alignItems: 'center',
     justifyContent: 'center',
@@ -1605,6 +2209,87 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     gap: SPACING.xs,
   },
+  convCard: {
+    borderRadius: RADIUS.lg,
+    borderWidth: 1.2,
+    padding: SPACING.sm + 2,
+    gap: 8,
+    marginTop: 4,
+  },
+  convHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  convTitleWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    flex: 1,
+  },
+  convTitle: {
+    fontFamily: FONT_FAMILY.bold,
+    fontSize: FONT_SIZE.sm,
+  },
+  convRateRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  convRateLabel: {
+    fontFamily: FONT_FAMILY.semiBold,
+    fontSize: FONT_SIZE.xs,
+  },
+  convRateInput: {
+    minWidth: 74,
+    borderRadius: RADIUS.sm,
+    borderWidth: 1,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    fontFamily: FONT_FAMILY.bold,
+    fontSize: FONT_SIZE.sm,
+    fontVariant: ['tabular-nums'],
+    textAlign: 'center',
+  },
+  resetRateChip: {
+    marginLeft: 'auto',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: RADIUS.pill,
+  },
+  resetRateText: {
+    fontFamily: FONT_FAMILY.semiBold,
+    fontSize: 11,
+  },
+  convHint: {
+    fontFamily: FONT_FAMILY.regular,
+    fontSize: 11,
+  },
+  convPreviewBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    borderRadius: RADIUS.md,
+    borderWidth: 1,
+    paddingVertical: 9,
+    paddingHorizontal: 12,
+  },
+  convFromText: {
+    fontFamily: FONT_FAMILY.semiBold,
+    fontSize: FONT_SIZE.xs,
+    fontVariant: ['tabular-nums'],
+  },
+  convToText: {
+    fontFamily: FONT_FAMILY.extraBold,
+    fontSize: FONT_SIZE.base,
+    fontVariant: ['tabular-nums'],
+  },
+  convOffText: {
+    fontFamily: FONT_FAMILY.medium,
+    fontSize: 11,
+  },
   pickerRow: {
     gap: 6,
     paddingVertical: 2,
@@ -1682,6 +2367,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: 8,
     paddingVertical: 15,
+    paddingHorizontal: 12,
     borderRadius: RADIUS.pill,
   },
   primaryBtnText: {

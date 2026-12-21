@@ -15,7 +15,10 @@ export interface CropRect {
 export interface PreprocessOptions {
   rotateDegrees?: number;
   crop?: CropRect;
+  sourceWidth?: number;
+  sourceHeight?: number;
   maxWidth?: number;
+  maxHeight?: number;
   compress?: number;
 }
 
@@ -31,13 +34,21 @@ function ensureReceiptsDir(): Directory {
  * Optimizes a captured/imported receipt image locally for OCR:
  * - Optional rotation (e.g. 90°, 180°, 270°)
  * - Optional crop rectangle to strip distracting background
- * - Downscales oversized photos while preserving crisp printed text
+ * - Downscales ONLY oversized photos proportionally (never upscales small screenshots
+ *   and preserves tall receipt aspect ratios up to maxHeight)
  */
 export async function preprocessReceiptImage(
   uri: string,
   options: PreprocessOptions = {}
 ): Promise<{ uri: string; width: number; height: number }> {
   const actions: ImageManipulator.Action[] = [];
+  const maxWidth = options.maxWidth ?? 1800;
+  const maxHeight = options.maxHeight ?? 3600;
+  const compress = options.compress ?? 0.9;
+
+  const isRightAngleSwap =
+    options.rotateDegrees !== undefined &&
+    Math.abs(options.rotateDegrees % 180) === 90;
 
   if (options.rotateDegrees && options.rotateDegrees % 360 !== 0) {
     actions.push({ rotate: options.rotateDegrees });
@@ -47,15 +58,64 @@ export async function preprocessReceiptImage(
     actions.push({ crop: options.crop });
   }
 
-  const maxWidth = options.maxWidth ?? 1800;
-  if (maxWidth > 0) {
-    actions.push({ resize: { width: maxWidth } });
+  // Compute effective dimensions when caller provides sourceWidth/sourceHeight
+  const hasSourceDims =
+    typeof options.sourceWidth === 'number' &&
+    options.sourceWidth > 0 &&
+    typeof options.sourceHeight === 'number' &&
+    options.sourceHeight > 0;
+
+  if (hasSourceDims) {
+    const rawW = options.crop ? options.crop.width : options.sourceWidth!;
+    const rawH = options.crop ? options.crop.height : options.sourceHeight!;
+    const effW = isRightAngleSwap ? rawH : rawW;
+    const effH = isRightAngleSwap ? rawW : rawH;
+    const scale = Math.min(
+      maxWidth > 0 && effW > maxWidth ? maxWidth / effW : 1,
+      maxHeight > 0 && effH > maxHeight ? maxHeight / effH : 1
+    );
+    if (scale < 1) {
+      actions.push({
+        resize: {
+          width: Math.max(1, Math.round(effW * scale)),
+          height: Math.max(1, Math.round(effH * scale)),
+        },
+      });
+    }
   }
 
   const result = await ImageManipulator.manipulateAsync(uri, actions, {
-    compress: options.compress ?? 0.88,
+    compress,
     format: ImageManipulator.SaveFormat.JPEG,
   });
+
+  // If caller didn't supply dimensions, check output and downscale proportionally only if oversized
+  if (
+    !hasSourceDims &&
+    ((maxWidth > 0 && result.width > maxWidth) ||
+      (maxHeight > 0 && result.height > maxHeight))
+  ) {
+    const scale = Math.min(
+      maxWidth > 0 && result.width > maxWidth ? maxWidth / result.width : 1,
+      maxHeight > 0 && result.height > maxHeight ? maxHeight / result.height : 1
+    );
+    const resized = await ImageManipulator.manipulateAsync(
+      result.uri,
+      [
+        {
+          resize: {
+            width: Math.max(1, Math.round(result.width * scale)),
+            height: Math.max(1, Math.round(result.height * scale)),
+          },
+        },
+      ],
+      {
+        compress,
+        format: ImageManipulator.SaveFormat.JPEG,
+      }
+    );
+    return { uri: resized.uri, width: resized.width, height: resized.height };
+  }
 
   return { uri: result.uri, width: result.width, height: result.height };
 }

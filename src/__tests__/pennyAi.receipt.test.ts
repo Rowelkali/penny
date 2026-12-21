@@ -412,4 +412,53 @@ Date: 2026-12-20
     expect(res.warnings.some((w) => /estimated from detected receipt amounts/i.test(w))).toBe(true);
     expect(res.confidence.canAutoSave).toBe(false);
   });
+
+  test('detects Woolworths Australia receipt as AUD expense in Food and blocks silent auto-save for PHP user', () => {
+    const receipt = `
+Woolworths Metro
+ABN 88 000 014 675
+TAX INVOICE
+Date: 2026-12-21
+Woolworths Energy Drink             8.60
+Chicken Tenders 750g               13.00
+Beef Sausages 400g                  7.00
+Noodles                             6.50
+Fresh Bread                        18.98
+SUBTOTAL                           54.08
+TOTAL                              $54.08
+GST Included                        0.00
+EFTPOS                             54.08
+`;
+    const res = analyze(receipt, { autoSaveEnabled: true });
+
+    expect(res.currencyCode).toBe('AUD');
+    expect(res.transactionType).toBe('expense');
+    expect(res.transactionTypeUncertain).toBe(false);
+    expect(res.suggestedCategoryName).toBe('Food');
+    expect(res.totalMinor).toBe(5408);
+    expect(res.confidence.canAutoSave).toBe(false);
+    expect(
+      res.confidence.blockingReasons.some((r) => /differs from your app currency/i.test(r))
+    ).toBe(true);
+  });
+
+  test('detects US $54.08 receipt as USD and blocks silent auto-save when app currency is PHP', () => {
+    const receipt = `
+FRESH MARKET NYC
+Date: 2026-12-21
+Milk                                6.50
+Bread                               8.00
+Steak                              39.58
+TOTAL DUE                         $54.08
+`;
+    const res = analyze(receipt, { autoSaveEnabled: true });
+
+    expect(res.currencyCode).toBe('USD');
+    expect(res.totalMinor).toBe(5408);
+    expect(res.transactionType).toBe('expense');
+    expect(res.confidence.canAutoSave).toBe(false);
+    expect(
+      res.confidence.blockingReasons.some((r) => /differs from your app currency/i.test(r))
+    ).toBe(true);
+  });
 });

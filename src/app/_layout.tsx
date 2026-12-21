@@ -1,7 +1,15 @@
 import React, { useEffect, useState } from 'react';
-import { AppState, Pressable, StyleSheet, Text, View } from 'react-native';
+import {
+  AppState,
+  Pressable,
+  StatusBar as RNStatusBar,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import { Stack, useRouter, useSegments } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
+import * as SystemUI from 'expo-system-ui';
 import * as SplashScreen from 'expo-splash-screen';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
@@ -78,6 +86,12 @@ function AppNavigator() {
   const isUnlocked = usePennyStore((s) => s.isUnlocked);
   const setUnlocked = usePennyStore((s) => s.setUnlocked);
 
+  // Sync native status bar & system UI background whenever theme changes
+  useEffect(() => {
+    RNStatusBar.setBarStyle(palette.isDark ? 'light-content' : 'dark-content', true);
+    SystemUI.setBackgroundColorAsync(palette.primaryBg).catch(() => {});
+  }, [palette.isDark, palette.primaryBg]);
+
   // Re-lock app when returning from background if biometric lock is enabled
   useEffect(() => {
     const sub = AppState.addEventListener('change', (nextState) => {
@@ -119,6 +133,7 @@ function AppNavigator() {
           headerShown: false,
           contentStyle: { backgroundColor: palette.primaryBg },
           animation: 'slide_from_right',
+          statusBarStyle: palette.isDark ? 'light' : 'dark',
         }}
       >
         <Stack.Screen name="(tabs)" options={{ animation: 'fade' }} />

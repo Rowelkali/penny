@@ -13,6 +13,7 @@ export interface ConfidenceInput {
   transactionDate: string | null;
   currencyRecognized: boolean;
   currencySupported: boolean;
+  currencyMismatch?: boolean;
   transactionTypeUncertain: boolean;
   scanMode: ScanMode;
   mathCheckPassed: boolean | null; // null when no line items to verify
@@ -72,6 +73,11 @@ export function assessReceiptConfidence(input: ConfidenceInput): ConfidenceAsses
   }
   if (!input.currencySupported || !input.currencyRecognized) {
     blockingReasons.push('Currency was not explicitly confirmed on the document.');
+  }
+  if (input.currencyMismatch) {
+    blockingReasons.push(
+      'Receipt currency differs from your app currency — confirm conversion rate before saving.'
+    );
   }
   if (input.scanMode === 'auto' && input.transactionTypeUncertain) {
     blockingReasons.push('Transaction direction (expense vs income) is ambiguous.');

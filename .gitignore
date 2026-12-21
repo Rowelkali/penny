@@ -42,6 +42,10 @@ penny-report-*.csv
 # Testing & coverage
 coverage/
 
+# Motion video workspace artifacts
+video/node_modules/
+video/out/
+
 # OS & editors
 .DS_Store
 Thumbs.db

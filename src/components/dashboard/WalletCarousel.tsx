@@ -26,7 +26,103 @@ import { AppIcon } from '@/components/common/AppIcon';
 import { WalletIcon } from '@/components/common/WalletIcon';
 
 const SIDE_PADDING = SPACING.lg;
-const CARD_HEIGHT = 158;
+const CARD_HEIGHT = 178;
+
+function deriveCardLastFour(id: string): string {
+  let hash = 2166136261;
+  for (let i = 0; i < id.length; i += 1) {
+    hash ^= id.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const num = Math.abs(hash) % 10000;
+  return String(num).padStart(4, '0');
+}
+
+function getCardBadgeLabel(accountType: WalletWithBalance['accountType']): string {
+  switch (accountType) {
+    case 'bank':
+      return 'BANK CARD';
+    case 'ewallet':
+      return 'E-WALLET';
+    case 'savings':
+      return 'SAVINGS';
+    case 'cash':
+      return 'CASH';
+    default:
+      return getWalletTypeMeta(accountType).label.toUpperCase();
+  }
+}
+
+function EmvChipSvg({ accountType }: { accountType: WalletWithBalance['accountType'] }) {
+  if (accountType === 'cash') {
+    return (
+      <View style={styles.cashChipBadge}>
+        <AppIcon name="banknote" size={14} color="rgba(255,255,255,0.92)" strokeWidth={2.2} />
+      </View>
+    );
+  }
+
+  if (accountType === 'ewallet') {
+    return (
+      <View style={styles.ewalletChipBadge}>
+        <AppIcon name="smartphone" size={13} color="rgba(255,255,255,0.94)" strokeWidth={2.2} />
+      </View>
+    );
+  }
+
+  return (
+    <Svg width={36} height={26} viewBox="0 0 36 26">
+      <Defs>
+        <LinearGradient id="emvGold" x1="0%" y1="0%" x2="100%" y2="100%">
+          <Stop offset="0%" stopColor="#F8E7A1" />
+          <Stop offset="50%" stopColor="#D9B45A" />
+          <Stop offset="100%" stopColor="#B88E34" />
+        </LinearGradient>
+      </Defs>
+      <Rect
+        x="0.5"
+        y="0.5"
+        width="35"
+        height="25"
+        rx="5"
+        fill="url(#emvGold)"
+        stroke="rgba(255,255,255,0.35)"
+        strokeWidth="1"
+      />
+      <Path
+        d="M12 0.5V25.5 M24 0.5V25.5 M0.5 9H12 M24 9H35.5 M0.5 17H12 M24 17H35.5 M12 13H24"
+        stroke="rgba(85,58,10,0.45)"
+        strokeWidth="1"
+        fill="none"
+      />
+    </Svg>
+  );
+}
+
+function ContactlessWavesSvg() {
+  return (
+    <Svg width={20} height={20} viewBox="0 0 24 24" fill="none">
+      <Path
+        d="M8.5 15.5a5 5 0 0 0 0-7"
+        stroke="rgba(255,255,255,0.75)"
+        strokeWidth="1.9"
+        strokeLinecap="round"
+      />
+      <Path
+        d="M12 18a8.5 8.5 0 0 0 0-12"
+        stroke="rgba(255,255,255,0.75)"
+        strokeWidth="1.9"
+        strokeLinecap="round"
+      />
+      <Path
+        d="M15.5 20.5a12 12 0 0 0 0-17"
+        stroke="rgba(255,255,255,0.68)"
+        strokeWidth="1.9"
+        strokeLinecap="round"
+      />
+    </Svg>
+  );
+}
 
 interface CardGradientColors {
   start: string;
@@ -128,9 +224,9 @@ function CoverflowCardWrapper({
 }: CoverflowCardWrapperProps) {
   const animatedStyle = useAnimatedStyle(() => {
     const distance = slotWidth > 0 ? (scrollX.value - index * slotWidth) / slotWidth : 0;
-    const scale = interpolate(distance, [-2, -1, 0, 1, 2], [0.72, 0.84, 1, 0.84, 0.72], Extrapolation.CLAMP);
-    const translateX = interpolate(distance, [-2, -1, 0, 1, 2], [44, 18, 0, -18, -44], Extrapolation.CLAMP);
-    const opacity = interpolate(distance, [-2, -1, 0, 1, 2], [0.55, 0.88, 1, 0.88, 0.55], Extrapolation.CLAMP);
+    const scale = interpolate(distance, [-2, -1, 0, 1, 2], [0.78, 0.88, 1, 0.88, 0.78], Extrapolation.CLAMP);
+    const translateX = interpolate(distance, [-2, -1, 0, 1, 2], [30, 14, 0, -14, -30], Extrapolation.CLAMP);
+    const opacity = interpolate(distance, [-2, -1, 0, 1, 2], [0.55, 0.86, 1, 0.86, 0.55], Extrapolation.CLAMP);
     const zIndex = Math.round(20 - Math.min(Math.abs(distance), 3) * 5);
 
     return {
@@ -285,7 +381,7 @@ export function WalletCarousel({
   const initialIndex = wallets.length >= 3 ? 1 : 0;
 
   const cardWidth = useMemo(
-    () => Math.min(Math.max(Math.round(screenWidth * 0.56), 204), 236),
+    () => Math.min(Math.max(Math.round(screenWidth * 0.74), 266), 312),
     [screenWidth]
   );
   const slotWidth = cardWidth;
@@ -444,9 +540,13 @@ export function WalletCarousel({
             }}
           >
             {wallets.map((wallet, index) => {
-              const typeMeta = getWalletTypeMeta(wallet.accountType);
               const gradient = deriveCardGradient(wallet.color);
               const gradId = `wallet-grad-${wallet.id.replace(/[^a-zA-Z0-9_-]/g, '')}-${index}`;
+              const lastFour = deriveCardLastFour(wallet.id);
+              const badgeLabel = getCardBadgeLabel(wallet.accountType);
+              const cardShadowColor = palette.isDark
+                ? gradient.borderGlow
+                : 'rgba(17, 26, 46, 0.34)';
 
               return (
                 <CoverflowCardWrapper
@@ -469,16 +569,17 @@ export function WalletCarousel({
                       {
                         width: cardWidth,
                         height: CARD_HEIGHT,
-                        shadowColor: gradient.borderGlow,
+                        shadowColor: cardShadowColor,
+                        shadowOpacity: palette.isDark ? 0.36 : 0.24,
                         opacity: pressed ? 0.94 : 1,
                       },
                     ]}
                   >
                     <View style={styles.cardClip}>
-                      {/* Rich brand gradient background + decorative wave & sheen */}
+                      {/* Realistic credit-card gradient background + gloss + decorative curves */}
                       <Svg
                         style={StyleSheet.absoluteFill}
-                        viewBox="0 0 220 158"
+                        viewBox="0 0 300 184"
                         preserveAspectRatio="none"
                       >
                         <Defs>
@@ -488,40 +589,67 @@ export function WalletCarousel({
                             <Stop offset="100%" stopColor={gradient.end} />
                           </LinearGradient>
                         </Defs>
-                        <Rect width="220" height="158" fill={`url(#${gradId})`} />
-                        <Circle cx="188" cy="24" r="64" fill="rgba(255,255,255,0.09)" />
+                        <Rect width="300" height="184" fill={`url(#${gradId})`} />
                         <Path
-                          d="M0 112 Q 65 78, 130 108 T 220 82 L 220 158 L 0 158 Z"
-                          fill="rgba(255,255,255,0.08)"
+                          d="M0 0 L190 0 L95 184 L0 184 Z"
+                          fill="rgba(255,255,255,0.05)"
+                        />
+                        <Circle cx="268" cy="24" r="78" fill="rgba(255,255,255,0.08)" />
+                        <Circle cx="256" cy="166" r="52" fill="rgba(255,255,255,0.05)" />
+                        <Path
+                          d="M0 132 Q 95 92, 185 128 T 300 98 L 300 184 L 0 184 Z"
+                          fill="rgba(255,255,255,0.06)"
                         />
                       </Svg>
 
-                      {/* Card foreground content */}
+                      {/* Credit-card foreground layout */}
                       <View style={styles.cardContent}>
+                        {/* Top row: Brand logo + name on left, contactless NFC icon on right */}
                         <View style={styles.topRow}>
-                          <WalletIcon
-                            icon={wallet.icon}
-                            color="#FFFFFF"
-                            containerSize={42}
-                            rounded="circle"
-                          />
-                          <Text numberOfLines={1} style={styles.walletName}>
-                            {wallet.name}
-                          </Text>
+                          <View style={styles.brandLeft}>
+                            <WalletIcon
+                              icon={wallet.icon}
+                              color="#FFFFFF"
+                              containerSize={38}
+                              rounded="circle"
+                            />
+                            <Text numberOfLines={1} style={styles.walletName}>
+                              {wallet.name}
+                            </Text>
+                          </View>
+                          <View style={styles.topRightIcons}>
+                            <ContactlessWavesSvg />
+                          </View>
                         </View>
 
-                        <View style={styles.bottomCopy}>
-                          <Text
-                            numberOfLines={1}
-                            adjustsFontSizeToFit
-                            minimumFontScale={0.6}
-                            style={styles.balance}
-                          >
-                            {formatCurrency(wallet.balanceMinor, currencyCode, locale)}
+                        {/* Middle row: EMV chip + balance */}
+                        <View style={styles.middleRow}>
+                          <EmvChipSvg accountType={wallet.accountType} />
+                          <View style={styles.balanceWrap}>
+                            <Text style={styles.balanceCaption}>CURRENT BALANCE</Text>
+                            <Text
+                              numberOfLines={1}
+                              adjustsFontSizeToFit
+                              minimumFontScale={0.58}
+                              style={styles.balance}
+                            >
+                              {formatCurrency(wallet.balanceMinor, currencyCode, locale)}
+                            </Text>
+                          </View>
+                        </View>
+
+                        {/* Bottom footer: masked number + card type pill */}
+                        <View style={styles.footerRow}>
+                          <Text numberOfLines={1} style={styles.cardDigits}>
+                            {wallet.accountType === 'cash'
+                              ? 'OFFLINE CASH WALLET'
+                              : `•••• •••• •••• ${lastFour}`}
                           </Text>
-                          <Text numberOfLines={1} style={styles.accountType}>
-                            {typeMeta.label}
-                          </Text>
+                          <View style={styles.cardTypePill}>
+                            <Text numberOfLines={1} style={styles.cardTypePillText}>
+                              {badgeLabel}
+                            </Text>
+                          </View>
                         </View>
                       </View>
                     </View>
@@ -650,57 +778,118 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   cardShadow: {
-    borderRadius: RADIUS.lg,
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.36,
-    shadowRadius: 14,
+    borderRadius: RADIUS.xl,
+    shadowOffset: { width: 0, height: 10 },
+    shadowOpacity: 0.32,
+    shadowRadius: 16,
     elevation: 8,
   },
   cardClip: {
     flex: 1,
-    borderRadius: RADIUS.lg,
+    borderRadius: RADIUS.xl,
     overflow: 'hidden',
   },
   cardContent: {
     flex: 1,
-    paddingHorizontal: SPACING.md,
-    paddingTop: SPACING.lg,
-    paddingBottom: SPACING.md,
+    paddingHorizontal: SPACING.md + 2,
+    paddingVertical: SPACING.md,
     justifyContent: 'space-between',
   },
   topRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
+    justifyContent: 'space-between',
     gap: 10,
-    paddingRight: 20,
+    paddingRight: 26,
+  },
+  brandLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    flex: 1,
+  },
+  topRightIcons: {
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   walletName: {
     fontFamily: FONT_FAMILY.bold,
-    fontSize: FONT_SIZE.lg,
+    fontSize: FONT_SIZE.base + 1,
     color: '#FFFFFF',
     flexShrink: 1,
   },
-  bottomCopy: {
+  middleRow: {
+    flexDirection: 'row',
     alignItems: 'center',
-    gap: 2,
+    gap: 12,
+  },
+  cashChipBadge: {
+    width: 34,
+    height: 26,
+    borderRadius: 6,
+    backgroundColor: 'rgba(255,255,255,0.2)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.34)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  ewalletChipBadge: {
+    width: 34,
+    height: 26,
+    borderRadius: 6,
+    backgroundColor: 'rgba(255,255,255,0.2)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.34)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  balanceWrap: {
+    flex: 1,
+    gap: 1,
+  },
+  balanceCaption: {
+    fontFamily: FONT_FAMILY.semiBold,
+    fontSize: 9,
+    letterSpacing: 0.9,
+    color: 'rgba(255, 255, 255, 0.7)',
   },
   balance: {
     fontFamily: FONT_FAMILY.extraBold,
-    fontSize: FONT_SIZE.xxl,
+    fontSize: 25,
     color: '#FFFFFF',
     fontVariant: ['tabular-nums'],
-    textAlign: 'center',
-    width: '100%',
+    textAlign: 'left',
   },
-  accountType: {
-    fontFamily: FONT_FAMILY.medium,
-    fontSize: FONT_SIZE.sm,
-    color: 'rgba(255, 255, 255, 0.82)',
-    textAlign: 'center',
+  footerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  cardDigits: {
+    fontFamily: FONT_FAMILY.semiBold,
+    fontSize: 11,
+    letterSpacing: 1.1,
+    color: 'rgba(255, 255, 255, 0.8)',
+    fontVariant: ['tabular-nums'],
+    flexShrink: 1,
+  },
+  cardTypePill: {
+    backgroundColor: 'rgba(255, 255, 255, 0.18)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.28)',
+    borderRadius: RADIUS.pill,
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+  },
+  cardTypePillText: {
+    fontFamily: FONT_FAMILY.bold,
+    fontSize: 9,
+    letterSpacing: 0.6,
+    color: '#FFFFFF',
   },
   activeBorderOverlay: {
-    borderRadius: RADIUS.lg,
+    borderRadius: RADIUS.xl,
     borderWidth: 1.6,
     shadowOffset: { width: 0, height: 0 },
     shadowOpacity: 0.55,
@@ -708,19 +897,19 @@ const styles = StyleSheet.create({
   },
   checkBadge: {
     position: 'absolute',
-    top: 10,
-    right: 10,
-    width: 24,
-    height: 24,
-    borderRadius: 12,
+    top: 12,
+    right: 12,
+    width: 22,
+    height: 22,
+    borderRadius: 11,
     backgroundColor: '#22C55E',
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 1.5,
-    borderColor: 'rgba(255, 255, 255, 0.4)',
+    borderColor: 'rgba(255, 255, 255, 0.5)',
   },
   addCard: {
-    borderRadius: RADIUS.lg,
+    borderRadius: RADIUS.xl,
     borderWidth: 1.5,
     borderStyle: 'dashed',
     padding: SPACING.md,
@@ -735,7 +924,7 @@ const styles = StyleSheet.create({
   },
   emptyAddCard: {
     height: CARD_HEIGHT,
-    borderRadius: RADIUS.lg,
+    borderRadius: RADIUS.xl,
     borderWidth: 1.5,
     borderStyle: 'dashed',
     padding: SPACING.md,
