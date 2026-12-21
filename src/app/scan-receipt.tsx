@@ -188,6 +188,7 @@ export default function ScanReceiptScreen() {
   const receipts = usePennyStore((s) => s.receipts);
   const transactions = usePennyStore((s) => s.transactions);
   const saveReceiptAndTransaction = usePennyStore((s) => s.saveReceiptAndTransaction);
+  const updateSettings = usePennyStore((s) => s.updateSettings);
   const showToast = usePennyStore((s) => s.showToast);
 
   const initialMode: ScanMode =
@@ -329,8 +330,8 @@ export default function ScanReceiptScreen() {
         const processed = await preprocessReceiptImage(finalImageUri, {
           sourceWidth: workingWidth > 0 ? workingWidth : undefined,
           sourceHeight: workingHeight > 0 ? workingHeight : undefined,
-          maxWidth: 1800,
-          maxHeight: 3600,
+          maxWidth: 2048,
+          maxHeight: 4200,
         });
         finalImageUri = processed.uri;
         setWorkingUri(processed.uri);
@@ -351,7 +352,11 @@ export default function ScanReceiptScreen() {
 
       setProcessingStageIndex(2);
       setProcessingLabel(PROCESSING_STEPS[2]);
-      const { aiOutput, warning: aiWarning } = await runLocalAiReceiptExtraction({
+      const {
+        aiOutput,
+        warning: aiWarning,
+        deactivatedModelId,
+      } = await runLocalAiReceiptExtraction({
         ocrText: ocr.text,
         scanMode,
         categories,
@@ -359,6 +364,14 @@ export default function ScanReceiptScreen() {
         activeModelId: settings.aiActiveModelId,
         aiEnabled: settings.aiEnabled,
       });
+
+      if (deactivatedModelId) {
+        void updateSettings({ aiActiveModelId: null });
+        showToast(
+          'Heavy local AI model was safely paused to prevent crashing — used Smart Parser instead.',
+          'warning'
+        );
+      }
 
       setProcessingStageIndex(3);
       setProcessingLabel(PROCESSING_STEPS[3]);
@@ -488,8 +501,8 @@ export default function ScanReceiptScreen() {
         rotateDegrees: 90,
         sourceWidth: workingWidth > 0 ? workingWidth : undefined,
         sourceHeight: workingHeight > 0 ? workingHeight : undefined,
-        maxWidth: 1800,
-        maxHeight: 3600,
+        maxWidth: 2048,
+        maxHeight: 4200,
       });
       setWorkingUri(res.uri);
       setWorkingWidth(res.width);
@@ -514,8 +527,8 @@ export default function ScanReceiptScreen() {
         },
         sourceWidth: workingWidth,
         sourceHeight: workingHeight,
-        maxWidth: 1800,
-        maxHeight: 3600,
+        maxWidth: 2048,
+        maxHeight: 4200,
       });
       setWorkingUri(res.uri);
       setWorkingWidth(res.width);
@@ -1337,6 +1350,24 @@ export default function ScanReceiptScreen() {
             })}
           </ScrollView>
 
+          {/* Smart Total Verification / Calculation Breakdown Pill */}
+          {analysis?.totalCalculationSummary && (
+            <View
+              style={[
+                styles.calcSummaryPill,
+                {
+                  backgroundColor: palette.incomeBg,
+                  borderColor: `${palette.income}40`,
+                },
+              ]}
+            >
+              <AppIcon name="calculator" size={14} color={palette.income} />
+              <Text style={[styles.calcSummaryText, { color: palette.primaryText }]}>
+                {analysis.totalCalculationSummary}
+              </Text>
+            </View>
+          )}
+
           {/* Foreign-Currency Offline Conversion Card */}
           {isForeignCurrency && (
             <View
@@ -1442,6 +1473,10 @@ export default function ScanReceiptScreen() {
 
           {analysis &&
             (analysis.competingTotalsMinor.length > 1 ||
+              (analysis.calculatedItemsTotalMinor !== null &&
+                analysis.calculatedItemsTotalMinor !== undefined &&
+                analysis.calculatedItemsTotalMinor > 0 &&
+                minorToMajorInput(analysis.calculatedItemsTotalMinor) !== amountInput.trim()) ||
               (analysis.detectedAmountsMinor &&
                 analysis.detectedAmountsMinor.length > 0 &&
                 (analysis.confidence.level !== 'high' || analysis.totalMinor === null))) && (
@@ -1454,6 +1489,61 @@ export default function ScanReceiptScreen() {
                   showsHorizontalScrollIndicator={false}
                   contentContainerStyle={styles.pickerRow}
                 >
+                  {analysis.calculatedItemsTotalMinor !== null &&
+                    analysis.calculatedItemsTotalMinor !== undefined &&
+                    analysis.calculatedItemsTotalMinor > 0 && (
+                      <Pressable
+                        onPress={() =>
+                          setAmountInput(minorToMajorInput(analysis.calculatedItemsTotalMinor!))
+                        }
+                        style={[
+                          styles.selectChip,
+                          {
+                            backgroundColor:
+                              amountInput.trim() ===
+                              minorToMajorInput(analysis.calculatedItemsTotalMinor)
+                                ? palette.primaryYellow
+                                : palette.incomeBg,
+                            borderColor:
+                              amountInput.trim() ===
+                              minorToMajorInput(analysis.calculatedItemsTotalMinor)
+                                ? palette.primaryYellow
+                                : `${palette.income}60`,
+                          },
+                        ]}
+                      >
+                        <AppIcon
+                          name="calculator"
+                          size={12}
+                          color={
+                            amountInput.trim() ===
+                            minorToMajorInput(analysis.calculatedItemsTotalMinor)
+                              ? palette.onYellow
+                              : palette.income
+                          }
+                        />
+                        <Text
+                          style={[
+                            styles.selectChipText,
+                            {
+                              color:
+                                amountInput.trim() ===
+                                minorToMajorInput(analysis.calculatedItemsTotalMinor)
+                                  ? palette.onYellow
+                                  : palette.primaryText,
+                              fontVariant: ['tabular-nums'],
+                            },
+                          ]}
+                        >
+                          Item sum:{' '}
+                          {formatCurrency(
+                            analysis.calculatedItemsTotalMinor,
+                            normalizedReceiptCurrency,
+                            settings.locale
+                          )}
+                        </Text>
+                      </Pressable>
+                    )}
                   {Array.from(
                     new Set([
                       ...analysis.competingTotalsMinor,
@@ -2215,6 +2305,21 @@ const styles = StyleSheet.create({
     padding: SPACING.sm + 2,
     gap: 8,
     marginTop: 4,
+  },
+  calcSummaryPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    borderRadius: RADIUS.md,
+    borderWidth: 1,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    marginTop: 2,
+  },
+  calcSummaryText: {
+    flex: 1,
+    fontFamily: FONT_FAMILY.semiBold,
+    fontSize: 11,
   },
   convHeader: {
     flexDirection: 'row',

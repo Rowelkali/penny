@@ -42,9 +42,9 @@ export async function preprocessReceiptImage(
   options: PreprocessOptions = {}
 ): Promise<{ uri: string; width: number; height: number }> {
   const actions: ImageManipulator.Action[] = [];
-  const maxWidth = options.maxWidth ?? 1800;
-  const maxHeight = options.maxHeight ?? 3600;
-  const compress = options.compress ?? 0.9;
+  const maxWidth = options.maxWidth ?? 2048;
+  const maxHeight = options.maxHeight ?? 4200;
+  const compress = options.compress ?? 0.92;
 
   const isRightAngleSwap =
     options.rotateDegrees !== undefined &&

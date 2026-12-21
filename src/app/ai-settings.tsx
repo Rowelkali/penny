@@ -11,6 +11,7 @@ import { useRouter } from 'expo-router';
 import { usePennyStore } from '@/store/usePennyStore';
 import { useThemePalette } from '@/hooks/useThemePalette';
 import {
+  checkModelDeviceCompatibility,
   downloadLocalAiModel,
   getLocalAiModelCatalog,
   getLocalAiRuntimeStatus,
@@ -47,11 +48,24 @@ export default function AiSettingsScreen() {
   useEffect(() => {
     let active = true;
     void syncInstalledModelsFromDisk().then(() => {
-      if (active) setRefreshTick((t) => t + 1);
+      if (!active) return;
+      setRefreshTick((t) => t + 1);
+      const currentActiveId = usePennyStore.getState().settings.aiActiveModelId;
+      if (currentActiveId) {
+        const compat = checkModelDeviceCompatibility(currentActiveId);
+        if (!compat.safe) {
+          void updateSettings({ aiActiveModelId: null });
+          showToast(
+            compat.reason ?? 'Active AI model was safely paused on this device.',
+            'warning'
+          );
+        }
+      }
     });
     return () => {
       active = false;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const runtime = useMemo(
@@ -138,6 +152,13 @@ export default function AiSettingsScreen() {
                 LLM: {runtime.executorchLinked ? 'ExecuTorch Ready' : 'Parser Fallback'}
               </Text>
             </View>
+            {typeof runtime.deviceRamGb === 'number' && runtime.deviceRamGb > 0 && (
+              <View style={[styles.badge, { backgroundColor: palette.elevatedSurface }]}>
+                <Text style={[styles.badgeText, { color: palette.secondaryText }]}>
+                  RAM: {runtime.deviceRamGb.toFixed(1)} GB
+                </Text>
+              </View>
+            )}
           </View>
         </View>
 
@@ -348,6 +369,19 @@ export default function AiSettingsScreen() {
                     <Text style={[styles.modelDesc, { color: palette.secondaryText }]}>
                       {m.description}
                     </Text>
+                    {m.isCompatibleWithDevice === false && m.compatibilityNote && (
+                      <View
+                        style={[
+                          styles.compatWarnPill,
+                          { backgroundColor: palette.dangerBg, borderColor: `${palette.expense}50` },
+                        ]}
+                      >
+                        <AppIcon name="alert-triangle" size={13} color={palette.expense} />
+                        <Text style={[styles.compatWarnText, { color: palette.expense }]}>
+                          {m.compatibilityNote}
+                        </Text>
+                      </View>
+                    )}
                   </View>
                 </View>
 
@@ -367,47 +401,71 @@ export default function AiSettingsScreen() {
 
                 <View style={styles.modelActions}>
                   {m.isDownloaded ? (
-                    <>
-                      <Pressable
-                        onPress={() => {
-                          void updateSettings({ aiActiveModelId: m.isActive ? null : m.id });
-                        }}
-                        style={[
-                          styles.modelBtn,
-                          {
-                            backgroundColor: m.isActive
-                              ? palette.incomeBg
-                              : palette.primaryYellow,
-                          },
-                        ]}
-                      >
-                        <Text
-                          style={[
-                            styles.modelBtnText,
-                            { color: m.isActive ? palette.income : palette.onYellow },
-                          ]}
-                        >
-                          {m.isActive ? 'Active' : 'Activate'}
-                        </Text>
-                      </Pressable>
+                    m.isCompatibleWithDevice === false ? (
                       <Pressable
                         onPress={() => {
                           removeLocalAiModel(m.id);
-                          if (m.isActive) void updateSettings({ aiActiveModelId: null });
+                          if (settings.aiActiveModelId === m.id) {
+                            void updateSettings({ aiActiveModelId: null });
+                          }
                           setRefreshTick((t) => t + 1);
-                          showToast(`${m.name} removed`, 'info');
+                          showToast(`${m.name} removed (${m.sizeLabel} freed)`, 'success');
                         }}
                         style={[styles.modelBtn, { backgroundColor: palette.dangerBg }]}
                       >
+                        <AppIcon name="trash-2" size={14} color={palette.expense} />
                         <Text style={[styles.modelBtnText, { color: palette.expense }]}>
-                          Remove
+                          Remove &amp; Free {m.sizeLabel}
                         </Text>
                       </Pressable>
-                    </>
+                    ) : (
+                      <>
+                        <Pressable
+                          onPress={() => {
+                            void updateSettings({ aiActiveModelId: m.isActive ? null : m.id });
+                          }}
+                          style={[
+                            styles.modelBtn,
+                            {
+                              backgroundColor: m.isActive
+                                ? palette.incomeBg
+                                : palette.primaryYellow,
+                            },
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.modelBtnText,
+                              { color: m.isActive ? palette.income : palette.onYellow },
+                            ]}
+                          >
+                            {m.isActive ? 'Active' : 'Activate'}
+                          </Text>
+                        </Pressable>
+                        <Pressable
+                          onPress={() => {
+                            removeLocalAiModel(m.id);
+                            if (m.isActive) void updateSettings({ aiActiveModelId: null });
+                            setRefreshTick((t) => t + 1);
+                            showToast(`${m.name} removed`, 'info');
+                          }}
+                          style={[styles.modelBtn, { backgroundColor: palette.dangerBg }]}
+                        >
+                          <Text style={[styles.modelBtnText, { color: palette.expense }]}>
+                            Remove
+                          </Text>
+                        </Pressable>
+                      </>
+                    )
                   ) : (
                     <Pressable
                       onPress={() => {
-                        if (m.downloadStatus !== 'unsupported') {
+                        if (m.isCompatibleWithDevice === false) {
+                          showToast(
+                            m.compatibilityNote ?? 'This model exceeds your device memory limit.',
+                            'warning'
+                          );
+                        } else if (m.downloadStatus !== 'unsupported') {
                           setDownloadConfirm(m);
                         } else {
                           showToast(
@@ -416,22 +474,23 @@ export default function AiSettingsScreen() {
                           );
                         }
                       }}
-                      disabled={isDownloading}
+                      disabled={isDownloading || m.isCompatibleWithDevice === false}
                       style={[
                         styles.modelBtn,
                         {
                           backgroundColor:
-                            m.downloadStatus === 'unsupported'
+                            m.downloadStatus === 'unsupported' || m.isCompatibleWithDevice === false
                               ? palette.elevatedSurface
                               : palette.primaryYellow,
+                          opacity: m.isCompatibleWithDevice === false ? 0.65 : 1,
                         },
                       ]}
                     >
                       <AppIcon
-                        name="download"
+                        name={m.isCompatibleWithDevice === false ? 'alert-triangle' : 'download'}
                         size={14}
                         color={
-                          m.downloadStatus === 'unsupported'
+                          m.downloadStatus === 'unsupported' || m.isCompatibleWithDevice === false
                             ? palette.secondaryText
                             : palette.onYellow
                         }
@@ -441,17 +500,19 @@ export default function AiSettingsScreen() {
                           styles.modelBtnText,
                           {
                             color:
-                              m.downloadStatus === 'unsupported'
+                              m.downloadStatus === 'unsupported' || m.isCompatibleWithDevice === false
                                 ? palette.secondaryText
                                 : palette.onYellow,
                           },
                         ]}
                       >
-                        {m.downloadStatus === 'unsupported'
-                          ? `Requires APK/IPA Build (${m.sizeLabel})`
-                          : isDownloading
-                            ? `Downloading ${Math.round(downloadProgress * 100)}%`
-                            : `Download (${m.sizeLabel})`}
+                        {m.isCompatibleWithDevice === false
+                          ? `Too Heavy for Device (${m.sizeLabel})`
+                          : m.downloadStatus === 'unsupported'
+                            ? `Requires APK/IPA Build (${m.sizeLabel})`
+                            : isDownloading
+                              ? `Downloading ${Math.round(downloadProgress * 100)}%`
+                              : `Download (${m.sizeLabel})`}
                       </Text>
                     </Pressable>
                   )}
@@ -639,6 +700,22 @@ const styles = StyleSheet.create({
     fontFamily: FONT_FAMILY.regular,
     fontSize: FONT_SIZE.xs,
     lineHeight: 16,
+  },
+  compatWarnPill: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 6,
+    borderRadius: RADIUS.md,
+    borderWidth: 1,
+    paddingHorizontal: 9,
+    paddingVertical: 7,
+    marginTop: 4,
+  },
+  compatWarnText: {
+    flex: 1,
+    fontFamily: FONT_FAMILY.medium,
+    fontSize: 11,
+    lineHeight: 15,
   },
   progressTrack: {
     height: 6,

@@ -437,6 +437,8 @@ export interface ReceiptAnalysisResult {
   mathCheckPassed: boolean | null;
   competingTotalsMinor: number[];
   detectedAmountsMinor?: number[];
+  totalCalculationSummary?: string | null;
+  calculatedItemsTotalMinor?: number | null;
   confidence: ConfidenceAssessment;
   duplicates: DuplicateDetectionResult;
 }
@@ -454,6 +456,8 @@ export interface LocalAiModelInfo {
   isActive: boolean;
   downloadProgress: number; // 0..1
   downloadStatus: 'not_installed' | 'downloading' | 'installed' | 'unsupported';
+  isCompatibleWithDevice?: boolean;
+  compatibilityNote?: string | null;
 }
 
 export interface LocalAiRuntimeStatus {
@@ -464,6 +468,7 @@ export interface LocalAiRuntimeStatus {
   activeModelName: string | null;
   fallbackActive: boolean;
   statusMessage: string;
+  deviceRamGb?: number | null;
 }
 
 export interface AssistantEvidence {

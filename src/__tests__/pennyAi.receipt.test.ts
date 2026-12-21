@@ -1,7 +1,7 @@
 import { DEFAULT_CATEGORIES } from '@/constants/categories';
 import { buildManualOcrResult } from '@/services/ai/ocrEngine';
-import { runLocalAiReceiptExtraction } from '@/services/ai/localAiEngine';
-import { validateAndReconcileExtraction } from '@/services/ai/receiptParser';
+import { checkModelDeviceCompatibility, runLocalAiReceiptExtraction } from '@/services/ai/localAiEngine';
+import { normalizeMessyOcrText, validateAndReconcileExtraction } from '@/services/ai/receiptParser';
 import { parseAndValidateAiJson } from '@/services/ai/receiptSchemas';
 import type { Category, Wallet } from '@/types/models';
 
@@ -459,6 +459,155 @@ TOTAL DUE                         $54.08
     expect(res.confidence.canAutoSave).toBe(false);
     expect(
       res.confidence.blockingReasons.some((r) => /differs from your app currency/i.test(r))
+    ).toBe(true);
+  });
+
+  test('normalizes messy OCR typos (T0TAL, T O T A L, 54,08, 12O.OO, $54 08) and ignores Total Savings', () => {
+    const normalized = normalizeMessyOcrText(
+      'T O T A L   $54 08\nSUB-T0TAL 12O.OO\nT0TAL 54,08\nTotal Savings 4.50'
+    );
+    expect(normalized).toContain('TOTAL $54.08');
+    expect(normalized).toContain('SUBTOTAL 120.00');
+    expect(normalized).toContain('TOTAL 54.08');
+
+    const receipt = `
+MESSY GROCER
+Date: 2026-12-21
+Rice 5kg             12O.OO
+Total Savings          4.50
+T0TAL                12O.OO
+`;
+    const res = analyze(receipt);
+    expect(res.totalMinor).toBe(12000);
+    expect(res.discountMinor).toBe(450);
+  });
+
+  test('calculates missing TOTAL accurately from itemized lines minus discount plus charges & tax', () => {
+    const receipt = `
+CAFE BISTRO
+Date: 2026-12-21
+Latte                150.00
+Pasta                250.00
+Service Charge        40.00
+Discount              50.00
+Tax                   12.00
+`;
+    const res = analyze(receipt);
+    // 150 + 250 - 50 + 40 + 12 = 402.00
+    expect(res.totalMinor).toBe(40200);
+    expect(res.calculatedItemsTotalMinor).toBe(40200);
+    expect(res.mathCheckPassed).toBe(true);
+    expect(res.totalCalculationSummary).toMatch(/Calculated from 2 receipt items/i);
+  });
+
+  test('parses multi-line supermarket Qty @ price without double-counting and calculates missing total', () => {
+    const receipt = `
+Woolworths Metro
+ABN 88 000 014 675
+Date: 2026-12-21
+Woolworths Energy Drink
+Qty 2 @ $4.30 each
+8.60
+Chicken Tenders 750g
+13.00
+Beef Sausages 400g
+7.00
+Noodles
+6.50
+Fresh Bread
+18.98
+`;
+    const res = analyze(receipt);
+    expect(res.currencyCode).toBe('AUD');
+    expect(res.items.length).toBe(5);
+    expect(res.totalMinor).toBe(5408);
+    expect(res.calculatedItemsTotalMinor).toBe(5408);
+    expect(res.mathCheckPassed).toBe(true);
+  });
+
+  test('reconstructs missing TOTAL from PH BIR VATable Sales + 12% VAT breakdown', () => {
+    const receipt = `
+HARDWARE DEPOT
+VAT REG TIN: 123-456-789-000
+Date: 2026-12-21
+VATable Sales    892.86
+12% VAT          107.14
+`;
+    const res = analyze(receipt);
+    expect(res.totalMinor).toBe(100000);
+    expect(res.totalCalculationSummary).toMatch(/VAT breakdown/i);
+  });
+
+  test('detects missing TOTAL from EFTPOS / VISA card payment line', () => {
+    const receipt = `
+WOOLWORTHS
+ABN 88 000 014 675
+Date: 2026-12-21
+EFTPOS    $54.08
+`;
+    const res = analyze(receipt);
+    expect(res.totalMinor).toBe(5408);
+    expect(res.currencyCode).toBe('AUD');
+    expect(res.totalCalculationSummary).toMatch(/Card|E-Wallet/i);
+  });
+
+  test('handles messy unlabeled receipts via subset-sum match or summing 3+ bare prices', () => {
+    const subsetReceipt = `
+CORNER STORE
+8.60
+13.00
+7.00
+6.50
+18.98
+54.08
+`;
+    const subsetRes = analyze(subsetReceipt);
+    expect(subsetRes.totalMinor).toBe(5408);
+    expect(subsetRes.totalCalculationSummary).toMatch(/Matched total/i);
+
+    const sumReceipt = `
+CORNER STORE
+10.50
+20.25
+15.00
+8.25
+`;
+    const sumRes = analyze(sumReceipt);
+    expect(sumRes.totalMinor).toBe(5400);
+    expect(sumRes.totalCalculationSummary).toMatch(/summing 4/i);
+  });
+
+  test('enforces OS & RAM compatibility gate to prevent Llama 3.2 1B iOS Jetsam crash', () => {
+    const llamaOnIos = checkModelDeviceCompatibility('llama32-1b-spinquant', {
+      platformOs: 'ios',
+      deviceRamGb: 6,
+    });
+    expect(llamaOnIos.safe).toBe(false);
+    expect(llamaOnIos.reason).toMatch(/iOS/i);
+
+    const llamaOnLowRamAndroid = checkModelDeviceCompatibility('llama32-1b-spinquant', {
+      platformOs: 'android',
+      deviceRamGb: 6,
+    });
+    expect(llamaOnLowRamAndroid.safe).toBe(false);
+
+    const llamaOnHighRamAndroid = checkModelDeviceCompatibility('llama32-1b-spinquant', {
+      platformOs: 'android',
+      deviceRamGb: 12,
+    });
+    expect(llamaOnHighRamAndroid.safe).toBe(true);
+
+    expect(
+      checkModelDeviceCompatibility('hammer21-05b-json', { platformOs: 'ios', deviceRamGb: 4 })
+        .safe
+    ).toBe(true);
+    expect(
+      checkModelDeviceCompatibility('qwen25-05b-instruct', { platformOs: 'ios', deviceRamGb: 4 })
+        .safe
+    ).toBe(true);
+    expect(
+      checkModelDeviceCompatibility('smollm2-135m-instruct', { platformOs: 'ios', deviceRamGb: 3 })
+        .safe
     ).toBe(true);
   });
 });
