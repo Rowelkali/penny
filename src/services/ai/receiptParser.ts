@@ -308,7 +308,13 @@ function classifySummaryLabel(lower: string): SummaryFieldKind | null {
   ) {
     return 'card_paid';
   }
-  if (/^cash\b/.test(lower)) return 'cash_bare';
+  if (
+    /^cash\b/.test(lower) &&
+    !/^cash\s+(?:invoice|receipt|sale|register|memo|slip|voucher|drawer)\b/.test(lower) &&
+    !/^cashier\b/.test(lower)
+  ) {
+    return 'cash_bare';
+  }
   if (
     /(?:^|\s)(?:total|tot\.?|ttl|grand\s+ttl)\b/.test(lower) &&
     !/\b(?:qty|items?|count|lines?|savings?|saved|disc|tax|vat|gst|points?|weight)\b/.test(lower)
@@ -863,6 +869,16 @@ function isLikelyProductNameLine(line: string): boolean {
   return /[a-zA-Z]{2,}/.test(trimmed);
 }
 
+function isStandaloneBarcodeLine(line: string): boolean {
+  return /^(?:sku\s*#?\s*)?\d{8,14}$/i.test(line.trim());
+}
+
+function stripLeadingBarcode(raw: string): string {
+  return raw.replace(/^\s*(?:sku\s*#?\s*)?\d{8,14}\s+/i, '').trim();
+}
+
+const NON_QTY_UNIT_PREFIX_RE = /^(?:in|eleven|up|kg|g|ml|l|oz|pc|pcs)\b/i;
+
 function extractLineItems(
   lines: string[],
   categories: Category[],
@@ -873,9 +889,98 @@ function extractLineItems(
   const used = new Set<number>(consumedLines);
   const stopIdx = summaryStartIdx !== null ? summaryStartIdx : lines.length;
 
+  // Pass 0: Column-grouped grocery item blocks (Apple Vision & ML Kit frequently
+  // output N product names stacked vertically followed by N stacked prices).
   for (let i = 0; i < stopIdx; i += 1) {
     if (used.has(i)) continue;
-    const line = lines[i] ?? '';
+    const nameBlock: { lineIdx: number; name: string }[] = [];
+    const barcodeSkipIndices: number[] = [];
+    let j = i;
+    while (j < stopIdx) {
+      if (used.has(j)) break;
+      const rawLine = lines[j] ?? '';
+      if (!rawLine) break;
+      if (isStandaloneBarcodeLine(rawLine)) {
+        barcodeSkipIndices.push(j);
+        j += 1;
+        continue;
+      }
+      if (SKIP_ITEM_LINE.test(rawLine) || isBoilerplateLine(rawLine) || isNegativeMoneyLine(rawLine)) {
+        break;
+      }
+      if (isQtyDetailLine(rawLine) || extractMoneyValues(rawLine).length > 0) {
+        break;
+      }
+      const cleanedCandidate = stripLeadingBarcode(rawLine);
+      if (isLikelyProductNameLine(cleanedCandidate) && !isPlaceholderOrFormHeaderItem(cleanedCandidate)) {
+        nameBlock.push({ lineIdx: j, name: cleanedCandidate });
+        j += 1;
+      } else {
+        break;
+      }
+    }
+
+    if (nameBlock.length >= 2) {
+      const priceBlock: { lineIdx: number; price: number }[] = [];
+      let k = j;
+      let skippedFillers = 0;
+      while (k < stopIdx && priceBlock.length < nameBlock.length) {
+        if (used.has(k)) break;
+        const valLine = (lines[k] ?? '').trim();
+        if (
+          priceBlock.length === 0 &&
+          skippedFillers < 3 &&
+          (!valLine || isCurrencyOnlyLine(valLine) || /^[\-*=_#.:/\\|\s]+$/.test(valLine))
+        ) {
+          skippedFillers += 1;
+          k += 1;
+          continue;
+        }
+        if (isCurrencyOnlyLine(valLine)) {
+          k += 1;
+          continue;
+        }
+        const pure = parsePureMoneyLine(valLine);
+        if (pure !== null && pure > 0) {
+          priceBlock.push({ lineIdx: k, price: pure });
+          k += 1;
+        } else {
+          break;
+        }
+      }
+
+      if (priceBlock.length === nameBlock.length) {
+        for (let idx = 0; idx < nameBlock.length; idx += 1) {
+          const nb = nameBlock[idx]!;
+          const pb = priceBlock[idx]!;
+          const cat = matchCategory(nb.name, 'expense', categories);
+          items.push({
+            name: nb.name.slice(0, 80),
+            quantity: 1,
+            unitPriceMinor: pb.price,
+            totalMinor: pb.price,
+            suggestedCategory: cat?.name ?? null,
+            categoryId: cat?.id ?? null,
+          });
+          used.add(nb.lineIdx);
+          used.add(pb.lineIdx);
+        }
+        for (const bIdx of barcodeSkipIndices) {
+          if (bIdx < j) used.add(bIdx);
+        }
+        i = k - 1;
+      }
+    }
+  }
+
+  for (let i = 0; i < stopIdx; i += 1) {
+    if (used.has(i)) continue;
+    const rawLine = lines[i] ?? '';
+    if (!rawLine || isStandaloneBarcodeLine(rawLine)) {
+      used.add(i);
+      continue;
+    }
+    const line = stripLeadingBarcode(rawLine);
     if (!line || SKIP_ITEM_LINE.test(line) || isBoilerplateLine(line) || isNegativeMoneyLine(line)) continue;
 
     // Pattern 0: Multi-line Woolworths/supermarket item name + "Qty 2 @ $4.30 each" (+ optional extended price)
@@ -953,11 +1058,46 @@ function extractLineItems(
         }
       }
 
+      // Pattern A2: Leading integer quantity without 'x' (e.g. "2 CHICKENJOY SOLO 250.00" or "2 Lucky Me 18.50 37.00")
+      const leadingQty =
+        /^(\d{1,2})\s+([A-Za-z].+?)\s+(?:₱|PHP|Php|\$|€|£|¥)?\s*(\d{1,3}(?:,\d{3})*\.\d{2})(?:\s+(?:₱|PHP|Php|\$|€|£|¥)?\s*(\d{1,3}(?:,\d{3})*\.\d{2}))?\s*[A-Z*#]?\s*$/.exec(
+          line
+        );
+      if (leadingQty) {
+        const qty = Number(leadingQty[1]) || 0;
+        const rawName = stripLeadingBarcode((leadingQty[2] ?? '').trim());
+        const firstVal = toMinorUnits(leadingQty[3] ?? '');
+        const secondVal = leadingQty[4] ? toMinorUnits(leadingQty[4]) : null;
+        if (
+          qty >= 1 &&
+          qty <= 99 &&
+          rawName.length >= 2 &&
+          !NON_QTY_UNIT_PREFIX_RE.test(rawName) &&
+          !isPlaceholderOrFormHeaderItem(rawName) &&
+          firstVal !== null &&
+          firstVal > 0
+        ) {
+          const totalMinor = secondVal ?? firstVal;
+          const unitPriceMinor = secondVal !== null ? firstVal : Math.round(totalMinor / qty);
+          const cat = matchCategory(rawName, 'expense', categories);
+          items.push({
+            name: rawName.slice(0, 80),
+            quantity: qty,
+            unitPriceMinor,
+            totalMinor,
+            suggestedCategory: cat?.name ?? null,
+            categoryId: cat?.id ?? null,
+          });
+          used.add(i);
+          continue;
+        }
+      }
+
       // Pattern B: "Item Name .... 125.00 V" or "Chickenjoy (2) 250.00"
       const simple =
         /^(.+?)\s+(?:₱|PHP|Php|\$|€|£|¥)?\s*(\d{1,3}(?:,\d{3})*\.\d{2})\s*[A-Z*#]?\s*$/.exec(line);
       if (simple) {
-        let name = (simple[1] ?? '').trim().replace(/\.+$/, '');
+        let name = stripLeadingBarcode((simple[1] ?? '').trim().replace(/\.+$/, ''));
         const totalMinor = toMinorUnits(simple[2] ?? '');
         let qty = 1;
         const trailQty = /\((\d+)\)$/.exec(name);
@@ -982,9 +1122,13 @@ function extractLineItems(
       continue;
     }
 
-    // Pattern C: Split-line item name on line i + unconsumed pure price line on line i+1
+    // Pattern C: Split-line item name on line i + optional barcode line + pure price line
     if (i + 1 < lines.length && !used.has(i + 1) && isLikelyProductNameLine(line)) {
-      const nextPrice = parsePureMoneyLine(nextLine);
+      let priceIdx = i + 1;
+      if (isStandaloneBarcodeLine(lines[priceIdx] ?? '') && priceIdx + 1 < lines.length && !used.has(priceIdx + 1)) {
+        priceIdx += 1;
+      }
+      const nextPrice = parsePureMoneyLine(lines[priceIdx] ?? '');
       if (nextPrice !== null && nextPrice > 0 && !isPlaceholderOrFormHeaderItem(line)) {
         const cat = matchCategory(line, 'expense', categories);
         items.push({
@@ -997,6 +1141,7 @@ function extractLineItems(
         });
         used.add(i);
         used.add(i + 1);
+        used.add(priceIdx);
       }
     }
   }

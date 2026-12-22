@@ -38,6 +38,11 @@ import {
 } from '@/services/ai/receiptImageService';
 import { validateAndReconcileExtraction } from '@/services/ai/receiptParser';
 import {
+  mergeMultiPageOcrResults,
+  stitchReceiptImagesVertically,
+  type ReceiptPageImage,
+} from '@/services/ai/longReceiptService';
+import {
   RECEIPT_CURRENCY_CODES,
   convertMinorUnits,
   formatExchangeRateLabel,
@@ -45,8 +50,10 @@ import {
 } from '@/services/currency/currencyConverter';
 import { FONT_FAMILY, FONT_SIZE, RADIUS, SHADOW, SPACING } from '@/theme';
 import type {
+  OcrResult,
   ReceiptAnalysisResult,
   ReceiptDocumentType,
+  ReceiptLineItemDraft,
   ScanMode,
   TransactionType,
 } from '@/types/models';
@@ -82,6 +89,8 @@ const SCAN_MODES: { key: ScanMode; label: string }[] = [
   { key: 'expense', label: 'Expense' },
   { key: 'income', label: 'Income' },
 ];
+
+const MAX_LONG_PAGES = 6;
 
 const PROCESSING_STEPS = [
   'Optimizing receipt image',
@@ -226,6 +235,8 @@ export default function ScanReceiptScreen() {
   const [permission, requestPermission] = useCameraPermissions();
   const [step, setStep] = useState<ScannerStep>('capture');
   const [scanMode, setScanMode] = useState<ScanMode>(initialMode);
+  const [captureMode, setCaptureMode] = useState<'single' | 'long'>('single');
+  const [capturedPages, setCapturedPages] = useState<ReceiptPageImage[]>([]);
   const [torch, setTorch] = useState(false);
 
   // Measured frame height for smooth laser travel
@@ -268,6 +279,11 @@ export default function ScanReceiptScreen() {
   const [walletId, setWalletId] = useState<string>('');
   const [notes, setNotes] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
+  const [draftItems, setDraftItems] = useState<ReceiptLineItemDraft[]>([]);
+  const [addingItem, setAddingItem] = useState(false);
+  const [newItemName, setNewItemName] = useState('');
+  const [newItemQty, setNewItemQty] = useState('1');
+  const [newItemPrice, setNewItemPrice] = useState('');
 
   const ocrInfo = useMemo(() => getOcrEngineInfo(), []);
   const activeWallets = useMemo(() => wallets.filter((w) => !w.isArchived), [wallets]);
@@ -339,14 +355,58 @@ export default function ScanReceiptScreen() {
     setCategoryId(defaultCat);
     setWalletId(res.suggestedWalletId ?? activeWallets[0]?.id ?? '');
     setNotes(res.notes ?? '');
+    setDraftItems(res.items);
+    setAddingItem(false);
+    setNewItemName('');
+    setNewItemQty('1');
+    setNewItemPrice('');
     setShowRawOcr(res.confidence.level === 'low' || res.totalMinor === null);
     setReviewTab('edit');
     setFormError(null);
   };
 
+  const handleAddDraftItem = () => {
+    const trimmed = newItemName.trim();
+    const priceMinor = parseAmountToMinor(newItemPrice, {
+      allowZero: false,
+      allowNegative: false,
+    });
+    const qtyNum = Number(newItemQty.replace(/,/g, '').trim());
+    const qty = Number.isFinite(qtyNum) && qtyNum > 0 ? qtyNum : 1;
+    if (!trimmed) {
+      showToast('Enter an item name.', 'warning');
+      return;
+    }
+    if (priceMinor === null) {
+      showToast('Enter a valid positive item price.', 'warning');
+      return;
+    }
+    setDraftItems((prev) => [
+      ...prev,
+      {
+        name: trimmed,
+        quantity: qty,
+        unitPriceMinor: Math.round(priceMinor / qty),
+        totalMinor: priceMinor,
+        suggestedCategory: null,
+        categoryId: categoryId || null,
+      },
+    ]);
+    setNewItemName('');
+    setNewItemQty('1');
+    setNewItemPrice('');
+    setAddingItem(false);
+    setShowItems(true);
+  };
+
+  const handleRemoveDraftItem = (idx: number) => {
+    setDraftItems((prev) => prev.filter((_, i) => i !== idx));
+  };
+
   const applyAndRunPipeline = async (opts: {
     imageUri?: string | null;
     overrideText?: string | null;
+    pageList?: ReceiptPageImage[];
   }) => {
     setStep('processing');
     setFormError(null);
@@ -356,30 +416,63 @@ export default function ScanReceiptScreen() {
     try {
       let finalImageUri = opts.imageUri ?? null;
       let computedHash: string | null = null;
+      let ocr: OcrResult;
 
-      if (finalImageUri) {
-        const processed = await preprocessReceiptImage(finalImageUri, {
-          sourceWidth: workingWidth > 0 ? workingWidth : undefined,
-          sourceHeight: workingHeight > 0 ? workingHeight : undefined,
-          maxWidth: 2400,
-          maxHeight: 6400,
-        });
-        finalImageUri = processed.uri;
-        setWorkingUri(processed.uri);
-        setWorkingWidth(processed.width);
-        setWorkingHeight(processed.height);
-        computedHash = await computeReceiptImageHash(processed.uri);
+      if (opts.pageList && opts.pageList.length > 1) {
+        const processedPages: ReceiptPageImage[] = [];
+        for (let i = 0; i < opts.pageList.length; i += 1) {
+          const p = opts.pageList[i]!;
+          setProcessingLabel(`Optimizing section ${i + 1} of ${opts.pageList.length}`);
+          const processed = await preprocessReceiptImage(p.uri, {
+            sourceWidth: p.width > 0 ? p.width : undefined,
+            sourceHeight: p.height > 0 ? p.height : undefined,
+            maxWidth: 2400,
+            maxHeight: 4200,
+          });
+          processedPages.push(processed);
+        }
+
+        setProcessingLabel('Stitching long receipt sections');
+        const stitched = await stitchReceiptImagesVertically(processedPages, 0.14);
+        finalImageUri = stitched.uri;
+        setWorkingUri(stitched.uri);
+        setWorkingWidth(stitched.width);
+        setWorkingHeight(stitched.height);
+        computedHash = await computeReceiptImageHash(stitched.uri);
         setImageHash(computedHash);
-      }
 
-      setProcessingStageIndex(1);
-      setProcessingLabel(PROCESSING_STEPS[1]);
-      const ocr =
-        opts.overrideText !== undefined && opts.overrideText !== null
-          ? buildManualOcrResult(opts.overrideText)
-          : finalImageUri
-            ? await recognizeReceiptImage(finalImageUri)
-            : buildManualOcrResult('');
+        setProcessingStageIndex(1);
+        const pageOcrs: OcrResult[] = [];
+        for (let i = 0; i < processedPages.length; i += 1) {
+          setProcessingLabel(`Reading section ${i + 1} of ${processedPages.length} (OCR)`);
+          pageOcrs.push(await recognizeReceiptImage(processedPages[i]!.uri));
+        }
+        ocr = mergeMultiPageOcrResults(pageOcrs);
+      } else {
+        if (finalImageUri) {
+          const processed = await preprocessReceiptImage(finalImageUri, {
+            sourceWidth: workingWidth > 0 ? workingWidth : undefined,
+            sourceHeight: workingHeight > 0 ? workingHeight : undefined,
+            maxWidth: 2400,
+            maxHeight: 6400,
+          });
+          finalImageUri = processed.uri;
+          setWorkingUri(processed.uri);
+          setWorkingWidth(processed.width);
+          setWorkingHeight(processed.height);
+          computedHash = await computeReceiptImageHash(processed.uri);
+          setImageHash(computedHash);
+        }
+
+        setProcessingStageIndex(1);
+        setProcessingLabel(PROCESSING_STEPS[1]);
+        ocr =
+          opts.overrideText !== undefined && opts.overrideText !== null
+            ? buildManualOcrResult(opts.overrideText)
+            : finalImageUri
+              ? await recognizeReceiptImage(finalImageUri)
+              : buildManualOcrResult('');
+      }
 
       setProcessingStageIndex(2);
       setProcessingLabel(PROCESSING_STEPS[2]);
@@ -517,13 +610,37 @@ export default function ScanReceiptScreen() {
     try {
       const photo = await cameraRef.current.takePictureAsync({ quality: 0.95 });
       if (photo?.uri) {
-        setOriginalUri(photo.uri);
-        setOriginalWidth(photo.width);
-        setOriginalHeight(photo.height);
-        setWorkingUri(photo.uri);
-        setWorkingWidth(photo.width);
-        setWorkingHeight(photo.height);
-        setStep('preview');
+        const newPage: ReceiptPageImage = {
+          uri: photo.uri,
+          width: photo.width,
+          height: photo.height,
+        };
+        if (captureMode === 'long') {
+          setCapturedPages((prev) => {
+            const next = [...prev, newPage].slice(0, MAX_LONG_PAGES);
+            setOriginalUri(next[0]!.uri);
+            setOriginalWidth(next[0]!.width);
+            setOriginalHeight(next[0]!.height);
+            setWorkingUri(next[0]!.uri);
+            setWorkingWidth(next[0]!.width);
+            setWorkingHeight(next[0]!.height);
+            if (next.length >= MAX_LONG_PAGES) {
+              setStep('preview');
+            } else {
+              showToast(`Part ${next.length} captured — align top with ghost strip`, 'info');
+            }
+            return next;
+          });
+        } else {
+          setCapturedPages([newPage]);
+          setOriginalUri(photo.uri);
+          setOriginalWidth(photo.width);
+          setOriginalHeight(photo.height);
+          setWorkingUri(photo.uri);
+          setWorkingWidth(photo.width);
+          setWorkingHeight(photo.height);
+          setStep('preview');
+        }
       }
     } catch {
       showToast('Failed to capture photo. Try again.', 'error');
@@ -539,26 +656,62 @@ export default function ScanReceiptScreen() {
       }
       // allowsEditing: false + Compatible mode ensures ANY receipt size, format, or aspect ratio
       // (ultra-long supermarket receipts, wide invoices, tiny screenshots, 48MP HEIC) imports cleanly uncropped.
+      const isLongPick = captureMode === 'long';
       const result = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ['images'],
         allowsEditing: false,
-        allowsMultipleSelection: false,
+        allowsMultipleSelection: isLongPick,
+        selectionLimit: isLongPick ? MAX_LONG_PAGES : 1,
+        orderedSelection: isLongPick,
         quality: 1,
         exif: false,
         preferredAssetRepresentationMode:
           ImagePicker.UIImagePickerPreferredAssetRepresentationMode.Compatible,
         shouldDownloadFromNetwork: true,
       });
-      if (!result.canceled && result.assets && result.assets[0]) {
-        const asset = result.assets[0];
+      if (!result.canceled && result.assets && result.assets.length > 0) {
+        if (isLongPick && result.assets.length > 1) {
+          const picked: ReceiptPageImage[] = result.assets
+            .slice(0, MAX_LONG_PAGES)
+            .map((a) => ({
+              uri: a.uri,
+              width: a.width > 0 ? a.width : 0,
+              height: a.height > 0 ? a.height : 0,
+            }));
+          setCapturedPages(picked);
+          setOriginalUri(picked[0]!.uri);
+          setOriginalWidth(picked[0]!.width);
+          setOriginalHeight(picked[0]!.height);
+          setWorkingUri(picked[0]!.uri);
+          setWorkingWidth(picked[0]!.width);
+          setWorkingHeight(picked[0]!.height);
+          setStep('preview');
+          return;
+        }
+        const asset = result.assets[0]!;
         const w = asset.width > 0 ? asset.width : 0;
         const h = asset.height > 0 ? asset.height : 0;
-        setOriginalUri(asset.uri);
-        setOriginalWidth(w);
-        setOriginalHeight(h);
-        setWorkingUri(asset.uri);
-        setWorkingWidth(w);
-        setWorkingHeight(h);
+        const singlePage: ReceiptPageImage = { uri: asset.uri, width: w, height: h };
+        if (isLongPick) {
+          setCapturedPages((prev) => {
+            const next = [...prev, singlePage].slice(0, MAX_LONG_PAGES);
+            setOriginalUri(next[0]!.uri);
+            setOriginalWidth(next[0]!.width);
+            setOriginalHeight(next[0]!.height);
+            setWorkingUri(next[0]!.uri);
+            setWorkingWidth(next[0]!.width);
+            setWorkingHeight(next[0]!.height);
+            return next;
+          });
+        } else {
+          setCapturedPages([singlePage]);
+          setOriginalUri(asset.uri);
+          setOriginalWidth(w);
+          setOriginalHeight(h);
+          setWorkingUri(asset.uri);
+          setWorkingWidth(w);
+          setWorkingHeight(h);
+        }
         setStep('preview');
 
         if (w <= 0 || h <= 0) {
@@ -740,7 +893,7 @@ export default function ScanReceiptScreen() {
           ocrText: analysis?.ocr.text ?? null,
           confidenceScore: analysis?.confidence.score ?? null,
           processingStatus: 'saved',
-          items: (analysis?.items ?? []).map((it) => ({
+          items: draftItems.map((it) => ({
             name: it.name,
             quantity: it.quantity,
             unitPriceMinor: it.unitPriceMinor,
@@ -774,7 +927,7 @@ export default function ScanReceiptScreen() {
         categoryName: catName,
         walletName: walName,
         paymentMethod: analysis?.paymentMethod ?? null,
-        items: (analysis?.items ?? []).map((it) => ({
+        items: draftItems.map((it) => ({
           name: it.name,
           quantity: it.quantity,
           unitPriceMinor: it.unitPriceMinor,
@@ -851,6 +1004,40 @@ export default function ScanReceiptScreen() {
 
         {renderModeBar()}
 
+        {/* Single Shot vs Long Grocery Receipt Mode Toggle */}
+        <View style={styles.captureModeToggle}>
+          {(
+            [
+              { key: 'single', label: 'Single Shot' },
+              { key: 'long', label: 'Long Receipt' },
+            ] as const
+          ).map((cm) => {
+            const active = captureMode === cm.key;
+            return (
+              <Pressable
+                key={cm.key}
+                onPress={() => {
+                  setCaptureMode(cm.key);
+                  if (cm.key === 'single') setCapturedPages([]);
+                }}
+                style={[
+                  styles.captureModeBtn,
+                  active && { backgroundColor: 'rgba(255,246,92,0.22)', borderColor: palette.primaryYellow },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.captureModeText,
+                    { color: active ? palette.primaryYellow : 'rgba(255,255,255,0.72)' },
+                  ]}
+                >
+                  {cm.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+
         <View style={styles.cameraStage}>
           {canUseCamera ? (
             <>
@@ -870,13 +1057,28 @@ export default function ScanReceiptScreen() {
                   }}
                 >
                   <AnimatedCornerFrame accentColor={palette.primaryYellow}>
+                    {/* Ghost Alignment Strip showing bottom edge of previous capture in Long Receipt mode */}
+                    {captureMode === 'long' && capturedPages.length > 0 && (
+                      <View style={styles.ghostStrip}>
+                        <Image
+                          source={{ uri: capturedPages[capturedPages.length - 1]!.uri }}
+                          resizeMode="cover"
+                          style={styles.ghostStripImg}
+                        />
+                        <View style={styles.ghostGuideLine} />
+                      </View>
+                    )}
                     <LaserScanBeam height={frameHeight} active />
                   </AnimatedCornerFrame>
                 </View>
                 <View style={styles.frameHintPill}>
                   <AppIcon name="maximize-2" size={12} color={palette.primaryYellow} />
                   <Text style={styles.frameHintText}>
-                    Supports short, long &amp; wide receipts
+                    {captureMode === 'long'
+                      ? capturedPages.length === 0
+                        ? 'Snap top of grocery receipt (Part 1)'
+                        : `Align top with ghost strip • Part ${capturedPages.length + 1}`
+                      : 'Supports short, long & wide receipts'}
                   </Text>
                 </View>
               </View>
@@ -915,6 +1117,42 @@ export default function ScanReceiptScreen() {
             <Text style={styles.ocrNoticeText}>
               Native OCR runs in installed APK/IPA builds. In Expo Go, tap Paste Text below to test Penny AI right away.
             </Text>
+          </View>
+        )}
+
+        {/* Multi-Shot Long Receipt Filmstrip */}
+        {captureMode === 'long' && capturedPages.length > 0 && (
+          <View style={styles.filmstripRow}>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.filmstripScroll}
+            >
+              {capturedPages.map((pg, idx) => (
+                <View key={`${pg.uri}-${idx}`} style={styles.filmThumbWrap}>
+                  <Image source={{ uri: pg.uri }} style={styles.filmThumb} />
+                  <View style={styles.filmBadge}>
+                    <Text style={styles.filmBadgeText}>{idx + 1}</Text>
+                  </View>
+                  <Pressable
+                    onPress={() =>
+                      setCapturedPages((prev) => prev.filter((_, i) => i !== idx))
+                    }
+                    style={styles.filmRemove}
+                  >
+                    <AppIcon name="x" size={10} color="#FFFFFF" strokeWidth={3} />
+                  </Pressable>
+                </View>
+              ))}
+            </ScrollView>
+            <Pressable
+              onPress={() => setStep('preview')}
+              style={[styles.filmDoneBtn, { backgroundColor: palette.primaryYellow }]}
+            >
+              <Text style={[styles.filmDoneText, { color: palette.onYellow }]}>
+                Done ({capturedPages.length})
+              </Text>
+            </Pressable>
           </View>
         )}
 
@@ -1024,11 +1262,13 @@ export default function ScanReceiptScreen() {
     );
   }
 
-  // STEP 2: Review Captured / Imported Photo (Any Size Preserved)
+  // STEP 2: Review Captured / Imported Photo(s) (Any Size + Long Multi-Part Preserved)
   if (step === 'preview') {
+    const isMultiPage = capturedPages.length > 1;
     const isModified = Boolean(originalUri && workingUri && workingUri !== originalUri);
-    const dimsText =
-      workingWidth > 0 && workingHeight > 0
+    const dimsText = isMultiPage
+      ? `${capturedPages.length} Parts Stitched Top-to-Bottom • Any Length`
+      : workingWidth > 0 && workingHeight > 0
         ? `${workingWidth} × ${workingHeight} px • ${classifyAspectLabel(workingWidth, workingHeight)}`
         : 'Full Receipt • Any Size Supported';
 
@@ -1041,7 +1281,9 @@ export default function ScanReceiptScreen() {
             accessibilityLabel="Retake"
             onPress={() => setStep('capture')}
           />
-          <Text style={[styles.title, { color: palette.primaryText }]}>Review Photo</Text>
+          <Text style={[styles.title, { color: palette.primaryText }]}>
+            {isMultiPage ? `Long Receipt (${capturedPages.length})` : 'Review Photo'}
+          </Text>
           <View style={styles.spacer} />
         </View>
 
@@ -1059,67 +1301,132 @@ export default function ScanReceiptScreen() {
           </View>
         </View>
 
-        <View style={styles.previewStage}>
-          {workingUri && (
-            <Image source={{ uri: workingUri }} resizeMode="contain" style={styles.previewImg} />
-          )}
-        </View>
+        {isMultiPage ? (
+          <ScrollView
+            style={styles.previewStage}
+            contentContainerStyle={styles.multiPreviewContent}
+            showsVerticalScrollIndicator={false}
+          >
+            {capturedPages.map((pg, idx) => (
+              <View key={`mp-${pg.uri}-${idx}`} style={styles.multiPartCard}>
+                <Image
+                  source={{ uri: pg.uri }}
+                  resizeMode="contain"
+                  style={styles.multiPartImg}
+                />
+                <View style={styles.multiPartHeader}>
+                  <View style={styles.multiPartBadge}>
+                    <Text style={styles.multiPartBadgeText}>Part {idx + 1}</Text>
+                  </View>
+                  <Pressable
+                    onPress={() => {
+                      setCapturedPages((prev) => {
+                        const next = prev.filter((_, i) => i !== idx);
+                        if (next.length === 1) {
+                          setWorkingUri(next[0]!.uri);
+                          setWorkingWidth(next[0]!.width);
+                          setWorkingHeight(next[0]!.height);
+                        } else if (next.length === 0) {
+                          setStep('capture');
+                        }
+                        return next;
+                      });
+                    }}
+                    style={styles.multiPartDel}
+                  >
+                    <AppIcon name="x" size={13} color="#FFFFFF" strokeWidth={2.6} />
+                  </Pressable>
+                </View>
+              </View>
+            ))}
+          </ScrollView>
+        ) : (
+          <View style={styles.previewStage}>
+            {workingUri && (
+              <Image source={{ uri: workingUri }} resizeMode="contain" style={styles.previewImg} />
+            )}
+          </View>
+        )}
 
         <View style={styles.editToolsRow}>
-          <Pressable
-            onPress={() => {
-              void handleRotate();
-            }}
-            style={[styles.toolPill, { backgroundColor: palette.cardBg, borderColor: palette.cardBorder }]}
-          >
-            <AppIcon name="rotate-cw" size={15} color={palette.primaryText} />
-            <Text style={[styles.toolPillText, { color: palette.primaryText }]}>Rotate 90°</Text>
-          </Pressable>
-          <Pressable
-            onPress={() => {
-              void handleTrimMargins();
-            }}
-            style={[styles.toolPill, { backgroundColor: palette.cardBg, borderColor: palette.cardBorder }]}
-          >
-            <AppIcon name="crop" size={15} color={palette.primaryText} />
-            <Text style={[styles.toolPillText, { color: palette.primaryText }]}>Trim Margins</Text>
-          </Pressable>
-          <Pressable
-            onPress={() => {
-              void handlePickGallery();
-            }}
-            style={[styles.toolPill, { backgroundColor: palette.cardBg, borderColor: palette.cardBorder }]}
-          >
-            <AppIcon name="image" size={15} color={palette.primaryText} />
-            <Text style={[styles.toolPillText, { color: palette.primaryText }]}>Change Photo</Text>
-          </Pressable>
-          {isModified && (
-            <Pressable
-              onPress={handleResetOriginal}
-              style={[styles.toolPill, { backgroundColor: palette.cardBg, borderColor: palette.cardBorder }]}
-            >
-              <AppIcon name="rotate-ccw" size={15} color={palette.primaryText} />
-              <Text style={[styles.toolPillText, { color: palette.primaryText }]}>Reset</Text>
-            </Pressable>
+          {isMultiPage ? (
+            capturedPages.length < MAX_LONG_PAGES && (
+              <Pressable
+                onPress={() => {
+                  setCaptureMode('long');
+                  setStep('capture');
+                }}
+                style={[styles.toolPill, { backgroundColor: palette.cardBg, borderColor: palette.cardBorder }]}
+              >
+                <AppIcon name="plus" size={15} color={palette.primaryText} />
+                <Text style={[styles.toolPillText, { color: palette.primaryText }]}>Add Part</Text>
+              </Pressable>
+            )
+          ) : (
+            <>
+              <Pressable
+                onPress={() => {
+                  void handleRotate();
+                }}
+                style={[styles.toolPill, { backgroundColor: palette.cardBg, borderColor: palette.cardBorder }]}
+              >
+                <AppIcon name="rotate-cw" size={15} color={palette.primaryText} />
+                <Text style={[styles.toolPillText, { color: palette.primaryText }]}>Rotate 90°</Text>
+              </Pressable>
+              <Pressable
+                onPress={() => {
+                  void handleTrimMargins();
+                }}
+                style={[styles.toolPill, { backgroundColor: palette.cardBg, borderColor: palette.cardBorder }]}
+              >
+                <AppIcon name="crop" size={15} color={palette.primaryText} />
+                <Text style={[styles.toolPillText, { color: palette.primaryText }]}>Trim Margins</Text>
+              </Pressable>
+              <Pressable
+                onPress={() => {
+                  void handlePickGallery();
+                }}
+                style={[styles.toolPill, { backgroundColor: palette.cardBg, borderColor: palette.cardBorder }]}
+              >
+                <AppIcon name="image" size={15} color={palette.primaryText} />
+                <Text style={[styles.toolPillText, { color: palette.primaryText }]}>Change Photo</Text>
+              </Pressable>
+              {isModified && (
+                <Pressable
+                  onPress={handleResetOriginal}
+                  style={[styles.toolPill, { backgroundColor: palette.cardBg, borderColor: palette.cardBorder }]}
+                >
+                  <AppIcon name="rotate-ccw" size={15} color={palette.primaryText} />
+                  <Text style={[styles.toolPillText, { color: palette.primaryText }]}>Reset</Text>
+                </Pressable>
+              )}
+            </>
           )}
         </View>
 
         <View style={styles.previewFooter}>
           <Pressable
-            onPress={() => setStep('capture')}
+            onPress={() => {
+              setCapturedPages([]);
+              setStep('capture');
+            }}
             style={[styles.cancelBtn, { backgroundColor: palette.cardBg, borderColor: palette.cardBorder }]}
           >
             <Text style={[styles.cancelText, { color: palette.primaryText }]}>Retake</Text>
           </Pressable>
           <Pressable
             onPress={() => {
-              void applyAndRunPipeline({ imageUri: workingUri });
+              if (isMultiPage) {
+                void applyAndRunPipeline({ pageList: capturedPages });
+              } else {
+                void applyAndRunPipeline({ imageUri: workingUri });
+              }
             }}
             style={[styles.primaryBtn, SHADOW.yellowGlow, { backgroundColor: palette.primaryYellow }]}
           >
             <AppIcon name="sparkles" size={18} color={palette.onYellow} />
             <Text style={[styles.primaryBtnText, { color: palette.onYellow }]}>
-              Scan Receipt
+              {isMultiPage ? `Scan All ${capturedPages.length} Parts` : 'Scan Receipt'}
             </Text>
           </Pressable>
         </View>
@@ -1284,6 +1591,8 @@ export default function ScanReceiptScreen() {
                 setWorkingUri(null);
                 setOriginalUri(null);
                 setImageHash(null);
+                setCapturedPages([]);
+                setDraftItems([]);
                 setStep('capture');
               }}
               style={[
@@ -1412,7 +1721,7 @@ export default function ScanReceiptScreen() {
               categoryName={categories.find((c) => c.id === categoryId)?.name ?? null}
               walletName={wallets.find((w) => w.id === walletId)?.name ?? null}
               paymentMethod={analysis?.paymentMethod ?? null}
-              items={(analysis?.items ?? []).map((it) => ({
+              items={draftItems.map((it) => ({
                 name: it.name,
                 quantity: it.quantity,
                 unitPriceMinor: it.unitPriceMinor,
@@ -2012,40 +2321,157 @@ export default function ScanReceiptScreen() {
           )}
         </View>
 
-        {/* Extracted Line Items */}
-        {analysis && analysis.items.length > 0 && (
-          <View
-            style={[
-              styles.formCard,
-              { backgroundColor: palette.cardBg, borderColor: palette.cardBorder },
-            ]}
-          >
+        {/* Editable Receipt Items (Always Visible so Digital Receipt shows every item) */}
+        <View
+          style={[
+            styles.formCard,
+            { backgroundColor: palette.cardBg, borderColor: palette.cardBorder },
+          ]}
+        >
+          <View style={styles.collapseHeader}>
             <Pressable
               onPress={() => setShowItems((v) => !v)}
-              style={styles.collapseHeader}
+              style={styles.itemsTitleTap}
             >
               <Text style={[styles.subTitle, { color: palette.primaryText }]}>
-                Extracted Line Items ({analysis.items.length})
+                Receipt Items ({draftItems.length})
               </Text>
               <AppIcon
                 name={showItems ? 'chevron-down' : 'chevron-right'}
-                size={16}
+                size={15}
                 color={palette.secondaryText}
               />
             </Pressable>
-            {showItems &&
-              analysis.items.map((it, idx) => (
-                <View key={`li-${idx}`} style={styles.itemRow}>
-                  <Text numberOfLines={1} style={[styles.itemName, { color: palette.primaryText }]}>
-                    {it.quantity}× {it.name}
-                  </Text>
-                  <Text style={[styles.itemAmt, { color: palette.secondaryText }]}>
-                    {formatCurrency(it.totalMinor, normalizedReceiptCurrency, settings.locale)}
-                  </Text>
-                </View>
-              ))}
+            <Pressable
+              onPress={() => {
+                setAddingItem((v) => !v);
+                setShowItems(true);
+              }}
+              style={[styles.addItemPillBtn, { backgroundColor: palette.elevatedSurface }]}
+            >
+              <AppIcon
+                name={addingItem ? 'x' : 'plus'}
+                size={12}
+                color={palette.primaryText}
+              />
+              <Text style={[styles.addItemPillText, { color: palette.primaryText }]}>
+                {addingItem ? 'Cancel' : 'Add Item'}
+              </Text>
+            </Pressable>
           </View>
-        )}
+
+          {showItems && (
+            <>
+              {draftItems.length === 0 ? (
+                <Text style={[styles.itemsEmptyHint, { color: palette.secondaryText }]}>
+                  No items auto-detected — tap Add Item to list them on your digital receipt.
+                </Text>
+              ) : (
+                <>
+                  {draftItems.map((it, idx) => (
+                    <View key={`li-${idx}`} style={styles.itemRow}>
+                      <Text numberOfLines={1} style={[styles.itemName, { color: palette.primaryText }]}>
+                        {it.quantity}× {it.name}
+                      </Text>
+                      <Text style={[styles.itemAmt, { color: palette.secondaryText }]}>
+                        {formatCurrency(it.totalMinor, normalizedReceiptCurrency, settings.locale)}
+                      </Text>
+                      <Pressable
+                        onPress={() => handleRemoveDraftItem(idx)}
+                        hitSlop={8}
+                        style={styles.itemDelBtn}
+                      >
+                        <AppIcon name="trash-2" size={14} color={palette.expense} />
+                      </Pressable>
+                    </View>
+                  ))}
+                  {(() => {
+                    const draftSum = draftItems.reduce((s, it) => s + it.totalMinor, 0);
+                    return (
+                      <View style={[styles.itemsSumRow, { borderTopColor: palette.divider }]}>
+                        <Text style={[styles.itemsSumLabel, { color: palette.secondaryText }]}>
+                          Items total:{' '}
+                          <Text style={{ color: palette.primaryText, fontFamily: FONT_FAMILY.bold }}>
+                            {formatCurrency(draftSum, normalizedReceiptCurrency, settings.locale)}
+                          </Text>
+                        </Text>
+                        {draftSum > 0 && draftSum !== rawReceiptMinor && (
+                          <Pressable
+                            onPress={() => setAmountInput(minorToMajorInput(draftSum))}
+                            style={[styles.applySumChip, { backgroundColor: palette.primaryYellow }]}
+                          >
+                            <Text style={[styles.applySumText, { color: palette.onYellow }]}>
+                              Use as Total
+                            </Text>
+                          </Pressable>
+                        )}
+                      </View>
+                    );
+                  })()}
+                </>
+              )}
+
+              {addingItem && (
+                <View style={[styles.addItemForm, { borderTopColor: palette.divider }]}>
+                  <TextInput
+                    value={newItemName}
+                    onChangeText={setNewItemName}
+                    placeholder="Item name (e.g. Fresh Milk 1L)"
+                    placeholderTextColor={palette.mutedText}
+                    style={[
+                      styles.addItemInput,
+                      {
+                        backgroundColor: palette.cardBgMuted,
+                        color: palette.primaryText,
+                        borderColor: palette.cardBorder,
+                      },
+                    ]}
+                  />
+                  <View style={styles.addItemRow}>
+                    <TextInput
+                      value={newItemQty}
+                      onChangeText={setNewItemQty}
+                      keyboardType="decimal-pad"
+                      placeholder="Qty"
+                      placeholderTextColor={palette.mutedText}
+                      style={[
+                        styles.addItemInput,
+                        styles.addItemQtyInput,
+                        {
+                          backgroundColor: palette.cardBgMuted,
+                          color: palette.primaryText,
+                          borderColor: palette.cardBorder,
+                        },
+                      ]}
+                    />
+                    <TextInput
+                      value={newItemPrice}
+                      onChangeText={setNewItemPrice}
+                      keyboardType="decimal-pad"
+                      placeholder="Total price"
+                      placeholderTextColor={palette.mutedText}
+                      style={[
+                        styles.addItemInput,
+                        {
+                          flex: 1,
+                          backgroundColor: palette.cardBgMuted,
+                          color: palette.primaryText,
+                          borderColor: palette.cardBorder,
+                        },
+                      ]}
+                    />
+                    <Pressable
+                      onPress={handleAddDraftItem}
+                      style={[styles.addItemSaveBtn, { backgroundColor: palette.primaryYellow }]}
+                    >
+                      <Text style={[styles.addItemSaveText, { color: palette.onYellow }]}>Add</Text>
+                    </Pressable>
+                  </View>
+                </View>
+              )}
+            </>
+          )}
+        </View>
 
         {/* Raw OCR Text */}
         {analysis && analysis.ocr.text.length > 0 && (
@@ -2881,5 +3307,233 @@ const styles = StyleSheet.create({
   primaryBtnText: {
     fontFamily: FONT_FAMILY.bold,
     fontSize: FONT_SIZE.md,
+  },
+  captureModeToggle: {
+    flexDirection: 'row',
+    alignSelf: 'center',
+    gap: 8,
+    marginBottom: SPACING.xs,
+  },
+  captureModeBtn: {
+    paddingHorizontal: 14,
+    paddingVertical: 5,
+    borderRadius: RADIUS.pill,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.18)',
+    backgroundColor: 'rgba(17,26,46,0.65)',
+  },
+  captureModeText: {
+    fontFamily: FONT_FAMILY.semiBold,
+    fontSize: 11,
+  },
+  ghostStrip: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    height: '16%',
+    overflow: 'hidden',
+    opacity: 0.38,
+    zIndex: 4,
+  },
+  ghostStripImg: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    height: '580%',
+  },
+  ghostGuideLine: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    borderBottomWidth: 2,
+    borderStyle: 'dashed',
+    borderColor: '#FFF65C',
+  },
+  filmstripRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: SPACING.lg,
+    paddingTop: SPACING.xs,
+  },
+  filmstripScroll: {
+    gap: 8,
+    paddingVertical: 4,
+    alignItems: 'center',
+  },
+  filmThumbWrap: {
+    width: 48,
+    height: 62,
+    borderRadius: 10,
+    overflow: 'hidden',
+    borderWidth: 1.5,
+    borderColor: '#FFF65C',
+    position: 'relative',
+  },
+  filmThumb: {
+    width: '100%',
+    height: '100%',
+  },
+  filmBadge: {
+    position: 'absolute',
+    left: 3,
+    bottom: 3,
+    width: 16,
+    height: 16,
+    borderRadius: 8,
+    backgroundColor: '#FFF65C',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  filmBadgeText: {
+    fontFamily: FONT_FAMILY.bold,
+    fontSize: 9,
+    color: '#111A2E',
+  },
+  filmRemove: {
+    position: 'absolute',
+    top: 2,
+    right: 2,
+    width: 16,
+    height: 16,
+    borderRadius: 8,
+    backgroundColor: 'rgba(17,26,46,0.85)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  filmDoneBtn: {
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: RADIUS.pill,
+  },
+  filmDoneText: {
+    fontFamily: FONT_FAMILY.bold,
+    fontSize: FONT_SIZE.xs,
+  },
+  multiPreviewContent: {
+    gap: 10,
+    paddingBottom: 10,
+  },
+  multiPartCard: {
+    width: '100%',
+    height: 240,
+    borderRadius: RADIUS.lg,
+    overflow: 'hidden',
+    backgroundColor: '#111A2E',
+    position: 'relative',
+  },
+  multiPartImg: {
+    width: '100%',
+    height: '100%',
+  },
+  multiPartHeader: {
+    position: 'absolute',
+    top: 8,
+    left: 8,
+    right: 8,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  multiPartBadge: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: RADIUS.pill,
+    backgroundColor: 'rgba(17,26,46,0.82)',
+  },
+  multiPartBadgeText: {
+    fontFamily: FONT_FAMILY.bold,
+    fontSize: 11,
+    color: '#FFF65C',
+  },
+  multiPartDel: {
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    backgroundColor: 'rgba(241,110,134,0.9)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  itemsTitleTap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  addItemPillBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: RADIUS.pill,
+  },
+  addItemPillText: {
+    fontFamily: FONT_FAMILY.bold,
+    fontSize: 11,
+  },
+  itemsEmptyHint: {
+    fontFamily: FONT_FAMILY.regular,
+    fontSize: FONT_SIZE.xs,
+    lineHeight: 17,
+  },
+  itemDelBtn: {
+    paddingLeft: 6,
+    paddingVertical: 2,
+  },
+  itemsSumRow: {
+    marginTop: 6,
+    paddingTop: 8,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  itemsSumLabel: {
+    fontFamily: FONT_FAMILY.regular,
+    fontSize: FONT_SIZE.xs,
+  },
+  applySumChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: RADIUS.pill,
+  },
+  applySumText: {
+    fontFamily: FONT_FAMILY.bold,
+    fontSize: 11,
+  },
+  addItemForm: {
+    marginTop: 8,
+    paddingTop: 10,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    gap: 8,
+  },
+  addItemRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  addItemInput: {
+    borderRadius: RADIUS.md,
+    borderWidth: 1,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    fontFamily: FONT_FAMILY.regular,
+    fontSize: FONT_SIZE.xs,
+  },
+  addItemQtyInput: {
+    width: 62,
+    textAlign: 'center',
+  },
+  addItemSaveBtn: {
+    paddingHorizontal: 16,
+    paddingVertical: 9,
+    borderRadius: RADIUS.pill,
+  },
+  addItemSaveText: {
+    fontFamily: FONT_FAMILY.bold,
+    fontSize: FONT_SIZE.xs,
   },
 });

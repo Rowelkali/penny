@@ -166,7 +166,18 @@ export function formatPlainTextPaperReceipt(props: ThermalPaperReceiptProps): st
     lines.push(`${props.merchantName || 'Receipt Entry'}   ${fmt(props.totalMinor)}`);
   }
 
+  const itemsSubtotalMinor = props.items.reduce((sum, it) => sum + it.totalMinor, 0);
+  const showItemsSubtotal =
+    props.items.length > 1 &&
+    (props.subtotalMinor === null ||
+      props.subtotalMinor === undefined ||
+      props.subtotalMinor <= 0) &&
+    Math.abs(itemsSubtotalMinor - props.totalMinor) > 1;
+
   lines.push('--------------------------------');
+  if (showItemsSubtotal) {
+    lines.push(`Items Subtotal: ${fmt(itemsSubtotalMinor)}`);
+  }
   if (props.subtotalMinor !== null && props.subtotalMinor !== undefined && props.subtotalMinor > 0) {
     lines.push(`Subtotal:       ${fmt(props.subtotalMinor)}`);
   }
@@ -221,7 +232,16 @@ export function ThermalPaperReceipt(props: ThermalPaperReceiptProps) {
   const fmt = (minor: number, code = props.currencyCode) =>
     formatCurrency(minor, code, props.locale);
 
+  const itemsSubtotalMinor = props.items.reduce((sum, it) => sum + it.totalMinor, 0);
+  const showItemsSubtotal =
+    props.items.length > 1 &&
+    (props.subtotalMinor === null ||
+      props.subtotalMinor === undefined ||
+      props.subtotalMinor <= 0) &&
+    Math.abs(itemsSubtotalMinor - props.totalMinor) > 1;
+
   const hasBreakdown =
+    showItemsSubtotal ||
     (props.subtotalMinor ?? 0) > 0 ||
     (props.discountMinor ?? 0) > 0 ||
     (props.serviceChargeMinor ?? 0) > 0 ||
@@ -261,7 +281,9 @@ export function ThermalPaperReceipt(props: ThermalPaperReceiptProps) {
         {/* Items Section */}
         <View style={styles.itemsBlock}>
           <View style={styles.itemHeaderRow}>
-            <Text style={styles.colLabel}>ITEM</Text>
+            <Text style={styles.colLabel}>
+              {props.items.length > 0 ? `ITEM (${props.items.length})` : 'ITEM'}
+            </Text>
             <Text style={styles.colLabel}>AMOUNT</Text>
           </View>
 
@@ -297,6 +319,12 @@ export function ThermalPaperReceipt(props: ThermalPaperReceiptProps) {
         {/* Breakdown Rows */}
         {hasBreakdown && (
           <View style={styles.summaryBlock}>
+            {showItemsSubtotal && (
+              <View style={styles.summaryRow}>
+                <Text style={styles.summaryLabel}>ITEMS SUBTOTAL</Text>
+                <Text style={styles.summaryVal}>{fmt(itemsSubtotalMinor)}</Text>
+              </View>
+            )}
             {(props.subtotalMinor ?? 0) > 0 && (
               <View style={styles.summaryRow}>
                 <Text style={styles.summaryLabel}>SUBTOTAL</Text>

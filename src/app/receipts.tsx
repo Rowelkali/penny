@@ -15,7 +15,7 @@ import { usePennyStore } from '@/store/usePennyStore';
 import { useThemePalette } from '@/hooks/useThemePalette';
 import { FONT_FAMILY, FONT_SIZE, RADIUS, SPACING } from '@/theme';
 import type { ReceiptWithItems } from '@/types/models';
-import { formatCurrency } from '@/utils/currency';
+import { formatCurrency, parseAmountToMinor } from '@/utils/currency';
 import { formatDisplayDate } from '@/utils/dates';
 import { AppIcon } from '@/components/common/AppIcon';
 import { CircleIconButton } from '@/components/common/CircleIconButton';
@@ -37,14 +37,96 @@ export default function ReceiptLibraryScreen() {
   const receipts = usePennyStore((s) => s.receipts);
   const settings = usePennyStore((s) => s.settings);
   const removeReceiptImage = usePennyStore((s) => s.removeReceiptImage);
+  const updateReceiptRecord = usePennyStore((s) => s.updateReceiptRecord);
   const deleteReceipt = usePennyStore((s) => s.deleteReceipt);
+  const showToast = usePennyStore((s) => s.showToast);
 
   const [search, setSearch] = useState('');
   const [selected, setSelected] = useState<ReceiptWithItems | null>(null);
   const [showOcr, setShowOcr] = useState(false);
   const [detailTab, setDetailTab] = useState<'paper' | 'photo'>('paper');
   const [zoomUri, setZoomUri] = useState<string | null>(null);
+  const [editingItems, setEditingItems] = useState(false);
+  const [newItemName, setNewItemName] = useState('');
+  const [newItemQty, setNewItemQty] = useState('1');
+  const [newItemPrice, setNewItemPrice] = useState('');
+  const [savingItem, setSavingItem] = useState(false);
   const [deleteDialog, setDeleteDialog] = useState<'none' | 'image_only' | 'receipt_keep_tx' | 'receipt_and_tx'>('none');
+
+  const handleAddSavedItem = async () => {
+    if (!selected) return;
+    const trimmed = newItemName.trim();
+    const priceMinor = parseAmountToMinor(newItemPrice, {
+      allowZero: false,
+      allowNegative: false,
+    });
+    const qtyNum = Number(newItemQty.replace(/,/g, '').trim());
+    const qty = Number.isFinite(qtyNum) && qtyNum > 0 ? qtyNum : 1;
+    if (!trimmed) {
+      showToast('Enter an item name.', 'warning');
+      return;
+    }
+    if (priceMinor === null) {
+      showToast('Enter a valid positive item price.', 'warning');
+      return;
+    }
+    setSavingItem(true);
+    try {
+      const nextItems = [
+        ...selected.items.map((it) => ({
+          name: it.name,
+          quantity: it.quantity,
+          unitPriceMinor: it.unitPriceMinor,
+          totalMinor: it.totalMinor,
+          categoryId: it.categoryId,
+        })),
+        {
+          name: trimmed,
+          quantity: qty,
+          unitPriceMinor: Math.round(priceMinor / qty),
+          totalMinor: priceMinor,
+          categoryId: null,
+        },
+      ];
+      const updated = await updateReceiptRecord(selected.id, { items: nextItems });
+      if (updated) {
+        setSelected(updated);
+        setNewItemName('');
+        setNewItemQty('1');
+        setNewItemPrice('');
+        showToast('Item added to digital receipt', 'success');
+      }
+    } catch {
+      showToast('Could not save item.', 'error');
+    } finally {
+      setSavingItem(false);
+    }
+  };
+
+  const handleRemoveSavedItem = async (itemId: string) => {
+    if (!selected) return;
+    setSavingItem(true);
+    try {
+      const nextItems = selected.items
+        .filter((it) => it.id !== itemId)
+        .map((it) => ({
+          name: it.name,
+          quantity: it.quantity,
+          unitPriceMinor: it.unitPriceMinor,
+          totalMinor: it.totalMinor,
+          categoryId: it.categoryId,
+        }));
+      const updated = await updateReceiptRecord(selected.id, { items: nextItems });
+      if (updated) {
+        setSelected(updated);
+        showToast('Item removed', 'info');
+      }
+    } catch {
+      showToast('Could not remove item.', 'error');
+    } finally {
+      setSavingItem(false);
+    }
+  };
 
   useEffect(() => {
     if (params.receiptId) {
@@ -131,6 +213,10 @@ export default function ReceiptLibraryScreen() {
                   setSelected(item);
                   setShowOcr(false);
                   setDetailTab('paper');
+                  setEditingItems(false);
+                  setNewItemName('');
+                  setNewItemQty('1');
+                  setNewItemPrice('');
                 }}
                 style={({ pressed }) => [
                   styles.receiptCard,
@@ -314,17 +400,50 @@ export default function ReceiptLibraryScreen() {
                 </Text>
               </View>
 
-              {selected.items.length > 0 && (
-                <View
-                  style={[
-                    styles.detailCard,
-                    { backgroundColor: palette.cardBg, borderColor: palette.cardBorder },
-                  ]}
-                >
+              <View
+                style={[
+                  styles.detailCard,
+                  { backgroundColor: palette.cardBg, borderColor: palette.cardBorder },
+                ]}
+              >
+                <View style={styles.ocrHeader}>
                   <Text style={[styles.subTitle, { color: palette.primaryText }]}>
-                    Extracted Items ({selected.items.length})
+                    Receipt Items ({selected.items.length})
                   </Text>
-                  {selected.items.map((it) => (
+                  <Pressable
+                    onPress={() => setEditingItems((v) => !v)}
+                    hitSlop={8}
+                    style={[
+                      styles.editItemsToggle,
+                      {
+                        backgroundColor: editingItems
+                          ? palette.primaryYellow
+                          : palette.elevatedSurface,
+                      },
+                    ]}
+                  >
+                    <AppIcon
+                      name={editingItems ? 'check' : 'plus'}
+                      size={12}
+                      color={editingItems ? palette.onYellow : palette.primaryText}
+                    />
+                    <Text
+                      style={[
+                        styles.editItemsToggleText,
+                        { color: editingItems ? palette.onYellow : palette.primaryText },
+                      ]}
+                    >
+                      {editingItems ? 'Done' : selected.items.length > 0 ? 'Edit Items' : 'Add Items'}
+                    </Text>
+                  </Pressable>
+                </View>
+
+                {selected.items.length === 0 ? (
+                  <Text style={[styles.meta, { color: palette.secondaryText }]}>
+                    No itemized lines saved yet — tap Add Items to show them on your digital receipt.
+                  </Text>
+                ) : (
+                  selected.items.map((it) => (
                     <View key={it.id} style={styles.itemRow}>
                       <Text numberOfLines={1} style={[styles.itemName, { color: palette.primaryText }]}>
                         {it.quantity}× {it.name}
@@ -332,10 +451,91 @@ export default function ReceiptLibraryScreen() {
                       <Text style={[styles.itemTotal, { color: palette.secondaryText }]}>
                         {formatCurrency(it.totalMinor, selected.currencyCode, settings.locale)}
                       </Text>
+                      {editingItems && (
+                        <Pressable
+                          disabled={savingItem}
+                          onPress={() => {
+                            void handleRemoveSavedItem(it.id);
+                          }}
+                          hitSlop={8}
+                          style={styles.itemDelBtn}
+                        >
+                          <AppIcon name="trash-2" size={14} color={palette.expense} />
+                        </Pressable>
+                      )}
                     </View>
-                  ))}
-                </View>
-              )}
+                  ))
+                )}
+
+                {editingItems && (
+                  <View
+                    style={[
+                      styles.addItemForm,
+                      { borderTopColor: palette.divider },
+                    ]}
+                  >
+                    <TextInput
+                      value={newItemName}
+                      onChangeText={setNewItemName}
+                      placeholder="Item name (e.g. Milk 1L)"
+                      placeholderTextColor={palette.mutedText}
+                      style={[
+                        styles.addItemInput,
+                        {
+                          backgroundColor: palette.cardBgMuted,
+                          color: palette.primaryText,
+                          borderColor: palette.cardBorder,
+                        },
+                      ]}
+                    />
+                    <View style={styles.addItemRow}>
+                      <TextInput
+                        value={newItemQty}
+                        onChangeText={setNewItemQty}
+                        keyboardType="decimal-pad"
+                        placeholder="Qty"
+                        placeholderTextColor={palette.mutedText}
+                        style={[
+                          styles.addItemInput,
+                          styles.addItemQtyInput,
+                          {
+                            backgroundColor: palette.cardBgMuted,
+                            color: palette.primaryText,
+                            borderColor: palette.cardBorder,
+                          },
+                        ]}
+                      />
+                      <TextInput
+                        value={newItemPrice}
+                        onChangeText={setNewItemPrice}
+                        keyboardType="decimal-pad"
+                        placeholder="Total price"
+                        placeholderTextColor={palette.mutedText}
+                        style={[
+                          styles.addItemInput,
+                          {
+                            flex: 1,
+                            backgroundColor: palette.cardBgMuted,
+                            color: palette.primaryText,
+                            borderColor: palette.cardBorder,
+                          },
+                        ]}
+                      />
+                      <Pressable
+                        disabled={savingItem}
+                        onPress={() => {
+                          void handleAddSavedItem();
+                        }}
+                        style={[styles.addItemBtn, { backgroundColor: palette.primaryYellow }]}
+                      >
+                        <Text style={[styles.addItemBtnText, { color: palette.onYellow }]}>
+                          Add
+                        </Text>
+                      </Pressable>
+                    </View>
+                  </View>
+                )}
+              </View>
 
               {selected.ocrText ? (
                 <Pressable
@@ -719,6 +919,54 @@ const styles = StyleSheet.create({
     fontFamily: FONT_FAMILY.semiBold,
     fontSize: FONT_SIZE.xs,
     fontVariant: ['tabular-nums'],
+  },
+  itemDelBtn: {
+    paddingLeft: 6,
+    paddingVertical: 2,
+  },
+  editItemsToggle: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: RADIUS.pill,
+  },
+  editItemsToggleText: {
+    fontFamily: FONT_FAMILY.bold,
+    fontSize: 11,
+  },
+  addItemForm: {
+    marginTop: 6,
+    paddingTop: 10,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    gap: 8,
+  },
+  addItemRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  addItemInput: {
+    borderRadius: RADIUS.md,
+    borderWidth: 1,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    fontFamily: FONT_FAMILY.regular,
+    fontSize: FONT_SIZE.xs,
+  },
+  addItemQtyInput: {
+    width: 62,
+    textAlign: 'center',
+  },
+  addItemBtn: {
+    paddingHorizontal: 16,
+    paddingVertical: 9,
+    borderRadius: RADIUS.pill,
+  },
+  addItemBtnText: {
+    fontFamily: FONT_FAMILY.bold,
+    fontSize: FONT_SIZE.xs,
   },
   ocrHeader: {
     flexDirection: 'row',

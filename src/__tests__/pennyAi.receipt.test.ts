@@ -2,6 +2,7 @@ import { DEFAULT_CATEGORIES } from '@/constants/categories';
 import { buildManualOcrResult } from '@/services/ai/ocrEngine';
 import { checkModelDeviceCompatibility, runLocalAiReceiptExtraction } from '@/services/ai/localAiEngine';
 import { computeSafeResizeDimensions } from '@/services/ai/receiptImageService';
+import { mergeMultiPageOcrResults } from '@/services/ai/longReceiptService';
 import { normalizeMessyOcrText, validateAndReconcileExtraction } from '@/services/ai/receiptParser';
 import { parseAndValidateAiJson } from '@/services/ai/receiptSchemas';
 import type { Category, Wallet } from '@/types/models';
@@ -974,5 +975,104 @@ Date of Accreditation: 1-19-2024
     expect(ultraWide).not.toBeNull();
     expect(ultraWide!.width).toBeLessThanOrEqual(2400);
     expect(Math.abs(ultraWide!.width / ultraWide!.height - 5000 / 900)).toBeLessThan(0.02);
+  });
+
+  test('extracts column-grouped Apple Vision grocery items stacked above stacked prices', () => {
+    const receipt = `
+PUREGOLD SUPERMARKET
+OFFICIAL RECEIPT
+Date: 2026-12-22
+Fresh Milk 1L
+Whole Wheat Bread
+Brown Eggs 12s
+Ground Beef 500g
+Cooking Oil 1L
+Jasmine Rice 2kg
+95.00
+85.00
+115.00
+240.00
+135.00
+130.00
+TOTAL DUE 800.00
+Cash 1000.00
+Change 200.00
+`;
+    const res = analyze(receipt, { scanMode: 'auto' });
+    expect(res.items).toHaveLength(6);
+    expect(res.items[0]?.name).toBe('Fresh Milk 1L');
+    expect(res.items[0]?.totalMinor).toBe(9500);
+    expect(res.items[5]?.name).toBe('Jasmine Rice 2kg');
+    expect(res.items[5]?.totalMinor).toBe(13000);
+    expect(res.totalMinor).toBe(80000);
+    expect(res.mathCheckPassed).toBe(true);
+  });
+
+  test('strips barcodes, parses leading integer qty, and does not truncate items at CASH INVOICE', () => {
+    const receipt = `
+METRO GROCERY
+CASH INVOICE
+VAT Reg.TIN: 123-456-789-000
+Date: 2026-12-22
+4800016644801 LUCKY ME PANCIT CANTON 18.50
+2 CHICKENJOY SOLO 250.00
+4800016644999 COCA COLA 1.5L 75.00
+TOTAL DUE 343.50
+`;
+    const res = analyze(receipt, { scanMode: 'auto' });
+    expect(res.items).toHaveLength(3);
+    expect(res.items[0]?.name).toBe('LUCKY ME PANCIT CANTON');
+    expect(res.items[0]?.totalMinor).toBe(1850);
+    expect(res.items[1]?.quantity).toBe(2);
+    expect(res.items[1]?.name).toBe('CHICKENJOY SOLO');
+    expect(res.items[1]?.totalMinor).toBe(25000);
+    expect(res.items[2]?.name).toBe('COCA COLA 1.5L');
+    expect(res.totalMinor).toBe(34350);
+    expect(res.mathCheckPassed).toBe(true);
+  });
+
+  test('merges 3 overlapping long grocery receipt pages without duplicating boundary items', () => {
+    const page1 = buildManualOcrResult(`
+SM SUPERMARKET
+OFFICIAL RECEIPT
+Date: 2026-12-22
+Fresh Milk 1L 95.00
+Whole Wheat Bread 85.00
+Brown Eggs 12s 115.00
+Butter Salted 120.00
+`);
+    const page2 = buildManualOcrResult(`
+Brown Eggs 12s 115.00
+Butter Salted 120.00
+Ground Beef 500g 240.00
+Chicken Breast 1kg 260.00
+Garlic Pack 45.00
+`);
+    const page3 = buildManualOcrResult(`
+Chicken Breast 1kg 260.00
+Garlic Pack 45.00
+Cooking Oil 1L 135.00
+Jasmine Rice 5kg 290.00
+TOTAL DUE 1385.00
+Cash 1500.00
+Change 115.00
+`);
+
+    const merged = mergeMultiPageOcrResults([page1, page2, page3]);
+    const res = validateAndReconcileExtraction({
+      aiOutput: null,
+      ocr: merged,
+      scanMode: 'auto',
+      categories: TEST_CATEGORIES,
+      wallets: TEST_WALLETS,
+      defaultCurrency: 'PHP',
+      autoSaveEnabled: false,
+      existingReceipts: [],
+      existingTransactions: [],
+    });
+
+    expect(res.items).toHaveLength(9);
+    expect(res.totalMinor).toBe(138500);
+    expect(res.mathCheckPassed).toBe(true);
   });
 });
