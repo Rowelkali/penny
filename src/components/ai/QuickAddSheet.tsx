@@ -1,10 +1,17 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import * as Haptics from 'expo-haptics';
+import Animated, {
+  Easing,
+  useAnimatedStyle,
+  useSharedValue,
+  withSpring,
+  withTiming,
+} from 'react-native-reanimated';
 import { useThemePalette } from '@/hooks/useThemePalette';
 import { FONT_FAMILY, FONT_SIZE, RADIUS, SHADOW, SPACING } from '@/theme';
 import { AppIcon } from '@/components/common/AppIcon';
+import { AnimatedPressable, SHEET_SPRING } from '@/components/common/Motion';
 
 interface QuickAddSheetProps {
   visible: boolean;
@@ -12,6 +19,7 @@ interface QuickAddSheetProps {
   onScanReceipt: () => void;
   onAddExpense: () => void;
   onAddIncome: () => void;
+  onTransfer?: () => void;
   onAskAi?: () => void;
   aiEnabled: boolean;
   scannerEnabled: boolean;
@@ -23,27 +31,60 @@ export function QuickAddSheet({
   onScanReceipt,
   onAddExpense,
   onAddIncome,
+  onTransfer,
   onAskAi,
   aiEnabled,
   scannerEnabled,
 }: QuickAddSheetProps) {
   const palette = useThemePalette();
   const insets = useSafeAreaInsets();
+  const [rendered, setRendered] = useState(visible);
 
-  const handle = (fn: () => void) => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+  const backdropOpacity = useSharedValue(0);
+  const sheetY = useSharedValue(340);
+
+  useEffect(() => {
+    if (visible) {
+      setRendered(true);
+      backdropOpacity.value = withTiming(1, { duration: 190, easing: Easing.out(Easing.quad) });
+      sheetY.value = withSpring(0, SHEET_SPRING);
+    } else if (rendered) {
+      backdropOpacity.value = withTiming(0, { duration: 170, easing: Easing.in(Easing.quad) });
+      sheetY.value = withTiming(340, { duration: 190, easing: Easing.in(Easing.cubic) });
+      const timer = setTimeout(() => setRendered(false), 200);
+      return () => clearTimeout(timer);
+    }
+  }, [backdropOpacity, rendered, sheetY, visible]);
+
+  const backdropStyle = useAnimatedStyle(() => ({
+    opacity: backdropOpacity.value,
+  }));
+
+  const sheetStyle = useAnimatedStyle(() => ({
+    transform: [{ translateY: sheetY.value }],
+  }));
+
+  const handleAction = (fn: () => void) => {
     onClose();
-    setTimeout(fn, 120);
+    setTimeout(fn, 210);
   };
 
+  if (!rendered) return null;
+
   return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
-      <Pressable
-        style={[styles.backdrop, { backgroundColor: palette.overlay }]}
-        onPress={onClose}
-      >
-        <Pressable
-          onPress={(e) => e.stopPropagation()}
+    <Modal visible={rendered} transparent animationType="none" onRequestClose={onClose}>
+      <View style={styles.modalRoot}>
+        <Animated.View
+          style={[
+            StyleSheet.absoluteFill,
+            { backgroundColor: palette.overlay },
+            backdropStyle,
+          ]}
+        >
+          <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
+        </Animated.View>
+
+        <Animated.View
           style={[
             styles.sheet,
             SHADOW.tabBar,
@@ -52,6 +93,7 @@ export function QuickAddSheet({
               borderColor: palette.cardBorder,
               paddingBottom: Math.max(insets.bottom, 16) + SPACING.md,
             },
+            sheetStyle,
           ]}
         >
           <View style={[styles.handle, { backgroundColor: palette.divider }]} />
@@ -62,15 +104,14 @@ export function QuickAddSheet({
 
           <View style={styles.optionsList}>
             {scannerEnabled && (
-              <Pressable
-                onPress={() => handle(onScanReceipt)}
-                style={({ pressed }) => [
+              <AnimatedPressable
+                scaleDown={0.96}
+                haptic="light"
+                onPress={() => handleAction(onScanReceipt)}
+                contentStyle={[
                   styles.primaryOption,
                   SHADOW.yellowGlow,
-                  {
-                    backgroundColor: palette.primaryYellow,
-                    opacity: pressed ? 0.9 : 1,
-                  },
+                  { backgroundColor: palette.primaryYellow },
                 ]}
               >
                 <View style={[styles.primaryIcon, { backgroundColor: 'rgba(17,26,46,0.12)' }]}>
@@ -85,19 +126,18 @@ export function QuickAddSheet({
                   </Text>
                 </View>
                 <AppIcon name="chevron-right" size={18} color={palette.onYellow} />
-              </Pressable>
+              </AnimatedPressable>
             )}
 
             <View style={styles.rowPair}>
-              <Pressable
-                onPress={() => handle(onAddExpense)}
-                style={({ pressed }) => [
+              <AnimatedPressable
+                scaleDown={0.95}
+                haptic="light"
+                onPress={() => handleAction(onAddExpense)}
+                style={styles.pairFlex}
+                contentStyle={[
                   styles.pairCard,
-                  {
-                    backgroundColor: palette.cardBg,
-                    borderColor: palette.cardBorder,
-                    opacity: pressed ? 0.85 : 1,
-                  },
+                  { backgroundColor: palette.cardBg, borderColor: palette.cardBorder },
                 ]}
               >
                 <View style={[styles.pairIcon, { backgroundColor: palette.expenseBg }]}>
@@ -105,17 +145,16 @@ export function QuickAddSheet({
                 </View>
                 <Text style={[styles.pairLabel, { color: palette.primaryText }]}>Add Expense</Text>
                 <Text style={[styles.pairSub, { color: palette.secondaryText }]}>Manual entry</Text>
-              </Pressable>
+              </AnimatedPressable>
 
-              <Pressable
-                onPress={() => handle(onAddIncome)}
-                style={({ pressed }) => [
+              <AnimatedPressable
+                scaleDown={0.95}
+                haptic="light"
+                onPress={() => handleAction(onAddIncome)}
+                style={styles.pairFlex}
+                contentStyle={[
                   styles.pairCard,
-                  {
-                    backgroundColor: palette.cardBg,
-                    borderColor: palette.cardBorder,
-                    opacity: pressed ? 0.85 : 1,
-                  },
+                  { backgroundColor: palette.cardBg, borderColor: palette.cardBorder },
                 ]}
               >
                 <View style={[styles.pairIcon, { backgroundColor: palette.incomeBg }]}>
@@ -123,19 +162,42 @@ export function QuickAddSheet({
                 </View>
                 <Text style={[styles.pairLabel, { color: palette.primaryText }]}>Add Income</Text>
                 <Text style={[styles.pairSub, { color: palette.secondaryText }]}>Manual entry</Text>
-              </Pressable>
+              </AnimatedPressable>
             </View>
 
-            {aiEnabled && onAskAi && (
-              <Pressable
-                onPress={() => handle(onAskAi)}
-                style={({ pressed }) => [
+            {onTransfer && (
+              <AnimatedPressable
+                scaleDown={0.96}
+                haptic="light"
+                onPress={() => handleAction(onTransfer)}
+                contentStyle={[
                   styles.askRow,
-                  {
-                    backgroundColor: palette.cardBg,
-                    borderColor: palette.cardBorder,
-                    opacity: pressed ? 0.85 : 1,
-                  },
+                  { backgroundColor: palette.cardBg, borderColor: palette.cardBorder },
+                ]}
+              >
+                <View style={[styles.askIcon, { backgroundColor: `${palette.chartBlue}22` }]}>
+                  <AppIcon name="arrow-left-right" size={18} color={palette.chartBlue} />
+                </View>
+                <View style={styles.optionCopy}>
+                  <Text style={[styles.askLabel, { color: palette.primaryText }]}>
+                    Transfer Between Wallets
+                  </Text>
+                  <Text style={[styles.askSub, { color: palette.secondaryText }]}>
+                    Move funds without affecting income or expenses
+                  </Text>
+                </View>
+                <AppIcon name="chevron-right" size={16} color={palette.secondaryText} />
+              </AnimatedPressable>
+            )}
+
+            {aiEnabled && onAskAi && (
+              <AnimatedPressable
+                scaleDown={0.96}
+                haptic="light"
+                onPress={() => handleAction(onAskAi)}
+                contentStyle={[
+                  styles.askRow,
+                  { backgroundColor: palette.cardBg, borderColor: palette.cardBorder },
                 ]}
               >
                 <View style={[styles.askIcon, { backgroundColor: palette.primaryYellowDim }]}>
@@ -150,17 +212,17 @@ export function QuickAddSheet({
                   </Text>
                 </View>
                 <AppIcon name="chevron-right" size={16} color={palette.secondaryText} />
-              </Pressable>
+              </AnimatedPressable>
             )}
           </View>
-        </Pressable>
-      </Pressable>
+        </Animated.View>
+      </View>
     </Modal>
   );
 }
 
 const styles = StyleSheet.create({
-  backdrop: {
+  modalRoot: {
     flex: 1,
     justifyContent: 'flex-end',
   },
@@ -221,8 +283,10 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     gap: SPACING.sm,
   },
-  pairCard: {
+  pairFlex: {
     flex: 1,
+  },
+  pairCard: {
     borderRadius: RADIUS.xl,
     borderWidth: 1,
     padding: SPACING.md,

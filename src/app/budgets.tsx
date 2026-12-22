@@ -4,6 +4,7 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   View,
@@ -40,12 +41,21 @@ export default function BudgetsScreen() {
     [categories]
   );
 
-  const { items, totalBudgetMinor, totalSpentMinor, totalRemainingMinor, overallPercent } =
-    useBudgetsData(year, month);
+  const {
+    items,
+    totalEffectiveBudgetMinor,
+    totalRolloverMinor,
+    totalSpentMinor,
+    totalRemainingMinor,
+    daysRemainingInMonth,
+    safeToSpendPerDayMinor,
+    overallPercent,
+  } = useBudgetsData(year, month);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [selectedCategoryId, setSelectedCategoryId] = useState('');
   const [amountInput, setAmountInput] = useState('');
+  const [rolloverEnabled, setRolloverEnabled] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<BudgetWithUtilization | null>(null);
 
@@ -53,6 +63,7 @@ export default function BudgetsScreen() {
     const unused = expenseCategories.find((c) => !items.some((b) => b.categoryId === c.id));
     setSelectedCategoryId(unused?.id ?? expenseCategories[0]?.id ?? '');
     setAmountInput('');
+    setRolloverEnabled(false);
     setFormError(null);
     setModalOpen(true);
   };
@@ -60,6 +71,7 @@ export default function BudgetsScreen() {
   const openEdit = (b: BudgetWithUtilization) => {
     setSelectedCategoryId(b.categoryId);
     setAmountInput(minorToMajorInput(b.amountMinor));
+    setRolloverEnabled(b.rolloverEnabled);
     setFormError(null);
     setModalOpen(true);
   };
@@ -79,6 +91,7 @@ export default function BudgetsScreen() {
       amountMinor: minor,
       month,
       year,
+      rolloverEnabled,
     });
     setModalOpen(false);
   };
@@ -128,9 +141,12 @@ export default function BudgetsScreen() {
           <View style={[styles.summaryCard, SHADOW.card, { backgroundColor: palette.primaryYellow }]}>
             <Text style={[styles.summaryEyebrow, { color: palette.onYellowMuted }]}>
               Total Monthly Budget
+              {totalRolloverMinor > 0
+                ? ` (+${formatCurrency(totalRolloverMinor, settings.currencyCode, settings.locale, { showDecimals: false })} rollover)`
+                : ''}
             </Text>
             <Text style={[styles.summaryHero, { color: palette.onYellow }]}>
-              {formatCurrency(totalBudgetMinor, settings.currencyCode, settings.locale, { showDecimals: false })}
+              {formatCurrency(totalEffectiveBudgetMinor, settings.currencyCode, settings.locale, { showDecimals: false })}
             </Text>
             <View style={[styles.track, { backgroundColor: 'rgba(17,26,46,0.16)' }]}>
               <View
@@ -152,6 +168,16 @@ export default function BudgetsScreen() {
                 {formatCurrency(Math.abs(totalRemainingMinor), settings.currencyCode, settings.locale, { showDecimals: false })}
               </Text>
             </View>
+            {daysRemainingInMonth > 0 && (
+              <View style={styles.safeBadge}>
+                <AppIcon name="clock" size={13} color={palette.primaryYellow} />
+                <Text style={styles.safeBadgeText}>
+                  {totalRemainingMinor > 0
+                    ? `Safe to spend: ${formatCurrency(safeToSpendPerDayMinor, settings.currencyCode, settings.locale, { showDecimals: false })}/day · ${daysRemainingInMonth}d left`
+                    : `Budget reached · ${daysRemainingInMonth}d left`}
+                </Text>
+              </View>
+            )}
           </View>
         )}
 
@@ -241,6 +267,31 @@ export default function BudgetsScreen() {
                 placeholder="5000"
                 placeholderTextColor={palette.mutedText}
                 style={[styles.input, { backgroundColor: palette.elevatedSurface, color: palette.primaryText }]}
+              />
+            </View>
+
+            <View
+              style={[
+                styles.rolloverRow,
+                { backgroundColor: palette.cardBg, borderColor: palette.cardBorder },
+              ]}
+            >
+              <View style={{ flex: 1, gap: 2 }}>
+                <Text style={[styles.rolloverTitle, { color: palette.primaryText }]}>
+                  Monthly Rollover
+                </Text>
+                <Text style={[styles.rolloverSub, { color: palette.secondaryText }]}>
+                  Carry unused surplus from last month into this budget
+                </Text>
+              </View>
+              <Switch
+                value={rolloverEnabled}
+                onValueChange={setRolloverEnabled}
+                trackColor={{
+                  false: palette.elevatedSurface,
+                  true: palette.isDark ? palette.primaryYellow : palette.accentText,
+                }}
+                thumbColor={palette.white}
               />
             </View>
 
@@ -348,6 +399,39 @@ const styles = StyleSheet.create({
     fontFamily: FONT_FAMILY.semiBold,
     fontSize: FONT_SIZE.xs,
     fontVariant: ['tabular-nums'],
+  },
+  safeBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 6,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: RADIUS.pill,
+    backgroundColor: '#111A2E',
+    marginTop: 4,
+  },
+  safeBadgeText: {
+    fontFamily: FONT_FAMILY.bold,
+    fontSize: FONT_SIZE.xs,
+    color: '#F5F7FC',
+    fontVariant: ['tabular-nums'],
+  },
+  rolloverRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.sm,
+    padding: SPACING.md,
+    borderRadius: RADIUS.lg,
+    borderWidth: 1,
+  },
+  rolloverTitle: {
+    fontFamily: FONT_FAMILY.semiBold,
+    fontSize: FONT_SIZE.sm,
+  },
+  rolloverSub: {
+    fontFamily: FONT_FAMILY.regular,
+    fontSize: 11,
   },
   alertLink: {
     flexDirection: 'row',

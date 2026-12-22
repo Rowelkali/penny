@@ -36,6 +36,78 @@ export type AiCategoryMode = 'auto_suggest' | 'always_ask';
 
 export type AiConfidenceLevel = 'high' | 'medium' | 'low';
 
+export type RecurringFrequency = 'daily' | 'weekly' | 'biweekly' | 'monthly' | 'yearly';
+
+export interface WalletTransfer {
+  id: string;
+  fromWalletId: string;
+  toWalletId: string;
+  amountMinor: number;
+  feeMinor: number;
+  transferDate: string; // YYYY-MM-DD
+  notes: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WalletTransferWithDetails extends WalletTransfer {
+  fromWalletName: string;
+  fromWalletIcon: string;
+  fromWalletColor: string;
+  toWalletName: string;
+  toWalletIcon: string;
+  toWalletColor: string;
+}
+
+export interface RecurringRule {
+  id: string;
+  title: string;
+  amountMinor: number;
+  type: TransactionType;
+  categoryId: string;
+  walletId: string;
+  frequency: RecurringFrequency;
+  nextDueDate: string; // YYYY-MM-DD
+  lastLoggedDate: string | null;
+  reminderEnabled: boolean;
+  notes: string | null;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RecurringRuleWithDetails extends RecurringRule {
+  categoryName: string;
+  categoryIcon: string;
+  categoryColor: string;
+  walletName: string;
+  walletIcon: string;
+  walletColor: string;
+}
+
+export interface SavingsGoal {
+  id: string;
+  name: string;
+  targetAmountMinor: number;
+  currentAmountMinor: number;
+  targetDate: string | null; // YYYY-MM-DD
+  walletId: string | null;
+  icon: string;
+  color: string;
+  notes: string | null;
+  isCompleted: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SavingsGoalWithProgress extends SavingsGoal {
+  remainingMinor: number;
+  percent: number;
+  daysRemaining: number | null;
+  recommendedDailyMinor: number | null;
+  recommendedMonthlyMinor: number | null;
+}
+
 export interface CustomDateRange {
   startDate: string; // YYYY-MM-DD
   endDate: string;   // YYYY-MM-DD
@@ -113,6 +185,7 @@ export interface Budget {
   amountMinor: number;
   month: number; // 1..12
   year: number;
+  rolloverEnabled: boolean;
   alert80Sent: boolean;
   alert100Sent: boolean;
   createdAt: string;
@@ -123,9 +196,13 @@ export interface BudgetWithUtilization extends Budget {
   categoryName: string;
   categoryIcon: string;
   categoryColor: string;
+  rolloverMinor: number;
+  effectiveBudgetMinor: number;
   spentMinor: number;
   remainingMinor: number; // negative when overspent
   utilizationPercent: number;
+  daysRemainingInMonth: number;
+  safeToSpendPerDayMinor: number;
   status: 'safe' | 'warning' | 'exceeded';
 }
 
@@ -143,7 +220,9 @@ export interface Settings {
   spendingReminderEnabled: boolean;
   spendingReminderHour: number;
   biometricLockEnabled: boolean;
+  pinLockEnabled: boolean;
   onboardingCompleted: boolean;
+  guideCompleted: boolean;
   aiEnabled: boolean;
   receiptScannerEnabled: boolean;
   aiAutoSaveEnabled: boolean;
@@ -249,6 +328,9 @@ export interface BackupPayloadV1 {
     categories: Category[];
     transactions: Transaction[];
     budgets: Budget[];
+    transfers?: WalletTransfer[];
+    recurringRules?: RecurringRule[];
+    savingsGoals?: SavingsGoal[];
     settings: Settings;
   };
 }
@@ -261,6 +343,9 @@ export interface BackupAnalysis {
     categories: { incoming: number; duplicate: number; newCount: number };
     transactions: { incoming: number; duplicate: number; newCount: number };
     budgets: { incoming: number; duplicate: number; newCount: number };
+    transfers?: { incoming: number; duplicate: number; newCount: number };
+    recurringRules?: { incoming: number; duplicate: number; newCount: number };
+    savingsGoals?: { incoming: number; duplicate: number; newCount: number };
   };
 }
 
@@ -271,12 +356,18 @@ export interface RestoreResult {
     categories: number;
     transactions: number;
     budgets: number;
+    transfers?: number;
+    recurringRules?: number;
+    savingsGoals?: number;
   };
   skippedDuplicates: {
     wallets: number;
     categories: number;
     transactions: number;
     budgets: number;
+    transfers?: number;
+    recurringRules?: number;
+    savingsGoals?: number;
   };
 }
 

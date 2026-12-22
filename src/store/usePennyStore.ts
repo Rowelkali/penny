@@ -3,9 +3,12 @@ import {
   budgetRepository,
   categoryRepository,
   getDatabase,
+  goalRepository,
   receiptRepository,
+  recurringRepository,
   settingsRepository,
   transactionRepository,
+  transferRepository,
   walletRepository,
   DEFAULT_SETTINGS,
 } from '@/database';
@@ -13,25 +16,40 @@ import type { CreateWalletInput, UpdateWalletInput } from '@/database/repositori
 import type { CreateCategoryInput, UpdateCategoryInput } from '@/database/repositories/categoryRepository';
 import type { CreateTransactionInput, UpdateTransactionInput } from '@/database/repositories/transactionRepository';
 import type { CreateReceiptInput, UpdateReceiptInput } from '@/database/repositories/receiptRepository';
+import type { CreateTransferInput } from '@/database/repositories/transferRepository';
+import type { CreateRecurringInput, UpdateRecurringInput } from '@/database/repositories/recurringRepository';
+import type { CreateGoalInput, UpdateGoalInput } from '@/database/repositories/goalRepository';
 import type { UpsertBudgetInput } from '@/database/repositories/budgetRepository';
 import type { UpdateSettingsInput } from '@/database/repositories/settingsRepository';
-import { evaluateAndDispatchBudgetAlerts, syncSpendingReminderSchedule } from '@/services/notifications/notificationService';
+import {
+  evaluateAndDispatchBudgetAlerts,
+  syncRecurringReminders,
+  syncSpendingReminderSchedule,
+} from '@/services/notifications/notificationService';
 import { persistBiometricLockFlag } from '@/services/security/biometricService';
+import { clearPinPasscode } from '@/services/security/pinService';
 import { restoreBackup } from '@/services/dataPortability/jsonBackup';
 import { deleteAvatarFile } from '@/services/profile/avatarService';
 import { deleteAllReceiptImages, deleteReceiptImageFile } from '@/services/ai/receiptImageService';
+import { advanceRecurringDate } from '@/services/finance/calculations';
 import type {
   BackupPayloadV1,
   Budget,
   Category,
   ReceiptWithItems,
+  RecurringRule,
+  RecurringRuleWithDetails,
   RestoreResult,
+  SavingsGoal,
   Settings,
   ToastMessage,
   Transaction,
   TransactionWithDetails,
   Wallet,
+  WalletTransfer,
+  WalletTransferWithDetails,
 } from '@/types/models';
+import { getTodayString } from '@/utils/dates';
 import { generateId } from '@/utils/id';
 
 const nowDate = new Date();
@@ -47,16 +65,23 @@ interface PennyState {
   transactionsWithDetails: TransactionWithDetails[];
   receipts: ReceiptWithItems[];
   budgets: Budget[];
+  transfers: WalletTransfer[];
+  transfersWithDetails: WalletTransferWithDetails[];
+  recurringRules: RecurringRule[];
+  recurringRulesWithDetails: RecurringRuleWithDetails[];
+  savingsGoals: SavingsGoal[];
   selectedMonth: number;
   selectedYear: number;
   toasts: ToastMessage[];
   isUnlocked: boolean;
+  guideReplayTick: number;
 
   // Lifecycle
   initialize: () => Promise<void>;
   refreshAll: () => Promise<void>;
   setSelectedPeriod: (year: number, month: number) => void;
   setUnlocked: (unlocked: boolean) => void;
+  startInteractiveGuide: () => void;
   showToast: (message: string, type?: ToastMessage['type']) => void;
   dismissToast: (id: string) => void;
   clearError: () => void;
@@ -65,6 +90,23 @@ interface PennyState {
   addTransaction: (input: CreateTransactionInput) => Promise<Transaction>;
   updateTransaction: (id: string, input: UpdateTransactionInput) => Promise<Transaction | null>;
   deleteTransaction: (id: string) => Promise<boolean>;
+  duplicateTransaction: (tx: Transaction) => Promise<Transaction>;
+
+  // Transfers
+  addTransfer: (input: CreateTransferInput) => Promise<WalletTransfer>;
+  deleteTransfer: (id: string) => Promise<boolean>;
+
+  // Recurring Rules
+  addRecurringRule: (input: CreateRecurringInput) => Promise<RecurringRule>;
+  updateRecurringRule: (id: string, input: UpdateRecurringInput) => Promise<RecurringRule | null>;
+  deleteRecurringRule: (id: string) => Promise<boolean>;
+  logRecurringRuleNow: (id: string) => Promise<Transaction | null>;
+
+  // Savings Goals
+  addSavingsGoal: (input: CreateGoalInput) => Promise<SavingsGoal>;
+  updateSavingsGoal: (id: string, input: UpdateGoalInput) => Promise<SavingsGoal | null>;
+  contributeToGoal: (id: string, deltaMinor: number) => Promise<SavingsGoal | null>;
+  deleteSavingsGoal: (id: string) => Promise<boolean>;
 
   // Wallets
   addWallet: (input: CreateWalletInput) => Promise<Wallet>;
@@ -119,10 +161,16 @@ export const usePennyStore = create<PennyState>((set, get) => ({
   transactionsWithDetails: [],
   receipts: [],
   budgets: [],
+  transfers: [],
+  transfersWithDetails: [],
+  recurringRules: [],
+  recurringRulesWithDetails: [],
+  savingsGoals: [],
   selectedMonth: nowDate.getMonth() + 1,
   selectedYear: nowDate.getFullYear(),
   toasts: [],
   isUnlocked: true,
+  guideReplayTick: 0,
 
   showToast(message, type = 'success') {
     const id = generateId('toast');
@@ -144,6 +192,10 @@ export const usePennyStore = create<PennyState>((set, get) => ({
     set({ isUnlocked: unlocked });
   },
 
+  startInteractiveGuide() {
+    set((state) => ({ guideReplayTick: state.guideReplayTick + 1 }));
+  },
+
   setSelectedPeriod(year, month) {
     set({ selectedYear: year, selectedMonth: month });
   },
@@ -153,16 +205,33 @@ export const usePennyStore = create<PennyState>((set, get) => ({
     set({ loading: true, error: null });
     try {
       const db = await getDatabase();
-      const [settings, wallets, categories, transactions, transactionsWithDetails, receipts, budgets] =
-        await Promise.all([
-          settingsRepository.get(db),
-          walletRepository.getAll(db),
-          categoryRepository.getAll(db, true),
-          transactionRepository.getAll(db),
-          transactionRepository.getAllWithDetails(db),
-          receiptRepository.getAllWithItems(db),
-          budgetRepository.getAll(db),
-        ]);
+      const [
+        settings,
+        wallets,
+        categories,
+        transactions,
+        transactionsWithDetails,
+        receipts,
+        budgets,
+        transfers,
+        transfersWithDetails,
+        recurringRules,
+        recurringRulesWithDetails,
+        savingsGoals,
+      ] = await Promise.all([
+        settingsRepository.get(db),
+        walletRepository.getAll(db),
+        categoryRepository.getAll(db, true),
+        transactionRepository.getAll(db),
+        transactionRepository.getAllWithDetails(db),
+        receiptRepository.getAllWithItems(db),
+        budgetRepository.getAll(db),
+        transferRepository.getAll(db),
+        transferRepository.getAllWithDetails(db),
+        recurringRepository.getAll(db),
+        recurringRepository.getAllWithDetails(db),
+        goalRepository.getAll(db),
+      ]);
 
       set({
         settings,
@@ -172,9 +241,14 @@ export const usePennyStore = create<PennyState>((set, get) => ({
         transactionsWithDetails,
         receipts,
         budgets,
+        transfers,
+        transfersWithDetails,
+        recurringRules,
+        recurringRulesWithDetails,
+        savingsGoals,
         initialized: true,
         loading: false,
-        isUnlocked: !settings.biometricLockEnabled,
+        isUnlocked: !(settings.biometricLockEnabled || settings.pinLockEnabled),
       });
     } catch (err) {
       set({
@@ -186,16 +260,33 @@ export const usePennyStore = create<PennyState>((set, get) => ({
 
   async refreshAll() {
     const db = await getDatabase();
-    const [settings, wallets, categories, transactions, transactionsWithDetails, receipts, budgets] =
-      await Promise.all([
-        settingsRepository.get(db),
-        walletRepository.getAll(db),
-        categoryRepository.getAll(db, true),
-        transactionRepository.getAll(db),
-        transactionRepository.getAllWithDetails(db),
-        receiptRepository.getAllWithItems(db),
-        budgetRepository.getAll(db),
-      ]);
+    const [
+      settings,
+      wallets,
+      categories,
+      transactions,
+      transactionsWithDetails,
+      receipts,
+      budgets,
+      transfers,
+      transfersWithDetails,
+      recurringRules,
+      recurringRulesWithDetails,
+      savingsGoals,
+    ] = await Promise.all([
+      settingsRepository.get(db),
+      walletRepository.getAll(db),
+      categoryRepository.getAll(db, true),
+      transactionRepository.getAll(db),
+      transactionRepository.getAllWithDetails(db),
+      receiptRepository.getAllWithItems(db),
+      budgetRepository.getAll(db),
+      transferRepository.getAll(db),
+      transferRepository.getAllWithDetails(db),
+      recurringRepository.getAll(db),
+      recurringRepository.getAllWithDetails(db),
+      goalRepository.getAll(db),
+    ]);
     set({
       settings,
       wallets,
@@ -204,6 +295,11 @@ export const usePennyStore = create<PennyState>((set, get) => ({
       transactionsWithDetails,
       receipts,
       budgets,
+      transfers,
+      transfersWithDetails,
+      recurringRules,
+      recurringRulesWithDetails,
+      savingsGoals,
     });
   },
 
@@ -255,6 +351,157 @@ export const usePennyStore = create<PennyState>((set, get) => ({
       get().showToast('Transaction deleted', 'info');
     }
     return deleted;
+  },
+
+  async duplicateTransaction(tx) {
+    const db = await getDatabase();
+    const today = getTodayString();
+    const created = await transactionRepository.create(db, {
+      title: tx.title,
+      amountMinor: tx.amountMinor,
+      type: tx.type,
+      categoryId: tx.categoryId,
+      walletId: tx.walletId,
+      transactionDate: today,
+      notes: tx.notes,
+      source: 'manual',
+    });
+    if (created.type === 'expense') {
+      await evaluateAndDispatchBudgetAlerts(db, created.categoryId, created.transactionDate, get().settings);
+    }
+    await get().refreshAll();
+    get().showToast('Transaction duplicated', 'success');
+    return created;
+  },
+
+  async addTransfer(input) {
+    const db = await getDatabase();
+    const created = await transferRepository.create(db, input);
+    await get().refreshAll();
+    get().showToast('Transfer completed', 'success');
+    return created;
+  },
+
+  async deleteTransfer(id) {
+    const db = await getDatabase();
+    const ok = await transferRepository.delete(db, id);
+    if (ok) {
+      await get().refreshAll();
+      get().showToast('Transfer removed', 'info');
+    }
+    return ok;
+  },
+
+  async addRecurringRule(input) {
+    const db = await getDatabase();
+    const created = await recurringRepository.create(db, input);
+    await get().refreshAll();
+    await syncRecurringReminders(get().recurringRules, get().settings.notificationsEnabled);
+    get().showToast(`Saved "${created.title}"`, 'success');
+    return created;
+  },
+
+  async updateRecurringRule(id, input) {
+    const db = await getDatabase();
+    const updated = await recurringRepository.update(db, id, input);
+    if (updated) {
+      await get().refreshAll();
+      await syncRecurringReminders(get().recurringRules, get().settings.notificationsEnabled);
+      get().showToast('Recurring item updated', 'success');
+    }
+    return updated;
+  },
+
+  async deleteRecurringRule(id) {
+    const db = await getDatabase();
+    const ok = await recurringRepository.delete(db, id);
+    if (ok) {
+      await get().refreshAll();
+      await syncRecurringReminders(get().recurringRules, get().settings.notificationsEnabled);
+      get().showToast('Recurring item deleted', 'info');
+    }
+    return ok;
+  },
+
+  async logRecurringRuleNow(id) {
+    const db = await getDatabase();
+    const rule = await recurringRepository.getById(db, id);
+    if (!rule) return null;
+
+    const today = getTodayString();
+    const created = await transactionRepository.create(db, {
+      title: rule.title,
+      amountMinor: rule.amountMinor,
+      type: rule.type,
+      categoryId: rule.categoryId,
+      walletId: rule.walletId,
+      transactionDate: today,
+      notes: rule.notes ?? `Logged from recurring ${rule.frequency} rule`,
+      source: 'manual',
+    });
+
+    const nextDue = advanceRecurringDate(rule.nextDueDate, rule.frequency);
+    await recurringRepository.markLogged(db, rule.id, today, nextDue);
+
+    const alert =
+      created.type === 'expense'
+        ? await evaluateAndDispatchBudgetAlerts(db, created.categoryId, created.transactionDate, get().settings)
+        : null;
+
+    await get().refreshAll();
+    await syncRecurringReminders(get().recurringRules, get().settings.notificationsEnabled);
+
+    if (alert) {
+      get().showToast(
+        `${alert.categoryName} budget reached ${Math.round(alert.utilizationPercent)}%`,
+        alert.threshold === 100 ? 'error' : 'warning'
+      );
+    } else {
+      get().showToast(`Logged "${rule.title}"`, 'success');
+    }
+    return created;
+  },
+
+  async addSavingsGoal(input) {
+    const db = await getDatabase();
+    const created = await goalRepository.create(db, input);
+    await get().refreshAll();
+    get().showToast(`Goal "${created.name}" created`, 'success');
+    return created;
+  },
+
+  async updateSavingsGoal(id, input) {
+    const db = await getDatabase();
+    const updated = await goalRepository.update(db, id, input);
+    if (updated) {
+      await get().refreshAll();
+      get().showToast('Goal updated', 'success');
+    }
+    return updated;
+  },
+
+  async contributeToGoal(id, deltaMinor) {
+    const db = await getDatabase();
+    const updated = await goalRepository.adjustAmount(db, id, deltaMinor);
+    if (updated) {
+      await get().refreshAll();
+      if (updated.isCompleted && deltaMinor > 0) {
+        get().showToast(`Goal "${updated.name}" reached!`, 'success');
+      } else {
+        get().showToast(deltaMinor >= 0 ? 'Savings added' : 'Savings withdrawn', 'info');
+      }
+    }
+    return updated;
+  },
+
+  async deleteSavingsGoal(id) {
+    const db = await getDatabase();
+    const ok = await goalRepository.delete(db, id);
+    if (ok) {
+      await get().refreshAll();
+      get().showToast('Goal deleted', 'info');
+    }
+    return ok;
   },
 
   async addWallet(input) {
@@ -460,6 +707,9 @@ export const usePennyStore = create<PennyState>((set, get) => ({
         next.spendingReminderHour
       );
     }
+    if (input.notificationsEnabled !== undefined) {
+      await syncRecurringReminders(get().recurringRules, next.notificationsEnabled);
+    }
     set({ settings: next });
     return next;
   },
@@ -505,7 +755,9 @@ export const usePennyStore = create<PennyState>((set, get) => ({
     deleteAllReceiptImages();
     await settingsRepository.resetAllUserData(db, true);
     await persistBiometricLockFlag(false);
+    await clearPinPasscode();
     await syncSpendingReminderSchedule(false, 20);
+    await syncRecurringReminders([], false);
     await get().refreshAll();
     get().showToast('All local data cleared', 'info');
   },

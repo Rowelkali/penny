@@ -24,7 +24,9 @@ interface SettingsRow {
   spending_reminder_enabled: number;
   spending_reminder_hour: number;
   biometric_lock_enabled: number;
+  pin_lock_enabled?: number;
   onboarding_completed: number;
+  guide_completed?: number;
   ai_enabled?: number;
   receipt_scanner_enabled?: number;
   ai_auto_save_enabled?: number;
@@ -51,7 +53,9 @@ function mapSettings(row: SettingsRow): Settings {
     spendingReminderEnabled: row.spending_reminder_enabled === 1,
     spendingReminderHour: row.spending_reminder_hour,
     biometricLockEnabled: row.biometric_lock_enabled === 1,
+    pinLockEnabled: row.pin_lock_enabled === 1,
     onboardingCompleted: row.onboarding_completed === 1,
+    guideCompleted: row.guide_completed === 1,
     aiEnabled: row.ai_enabled !== 0,
     receiptScannerEnabled: row.receipt_scanner_enabled !== 0,
     aiAutoSaveEnabled: row.ai_auto_save_enabled === 1,
@@ -73,14 +77,16 @@ export const DEFAULT_SETTINGS: Settings = {
   currencyCode: DEFAULT_CURRENCY_CODE,
   locale: DEFAULT_LOCALE,
   dateFormat: 'MMM D, YYYY',
-  theme: 'navy',
+  theme: 'light',
   weekStartDay: 1,
   notificationsEnabled: false,
   budgetAlertsEnabled: true,
   spendingReminderEnabled: false,
   spendingReminderHour: 20,
   biometricLockEnabled: false,
+  pinLockEnabled: false,
   onboardingCompleted: false,
+  guideCompleted: false,
   aiEnabled: true,
   receiptScannerEnabled: true,
   aiAutoSaveEnabled: false,
@@ -103,7 +109,7 @@ export const settingsRepository = {
         id, user_name, currency_code, locale, date_format, theme, week_start_day,
         notifications_enabled, budget_alerts_enabled, spending_reminder_enabled,
         spending_reminder_hour, biometric_lock_enabled, onboarding_completed, updated_at
-      ) VALUES (1, 'Alex', ?, ?, 'MMM D, YYYY', 'navy', 1, 0, 1, 0, 20, 0, 0, ?)`,
+      ) VALUES (1, 'Alex', ?, ?, 'MMM D, YYYY', 'light', 1, 0, 1, 0, 20, 0, 0, ?)`,
       [DEFAULT_CURRENCY_CODE, DEFAULT_LOCALE, now]
     );
     return { ...DEFAULT_SETTINGS, updatedAt: now };
@@ -133,7 +139,9 @@ export const settingsRepository = {
         spending_reminder_enabled = ?,
         spending_reminder_hour = ?,
         biometric_lock_enabled = ?,
+        pin_lock_enabled = ?,
         onboarding_completed = ?,
+        guide_completed = ?,
         ai_enabled = ?,
         receipt_scanner_enabled = ?,
         ai_auto_save_enabled = ?,
@@ -157,7 +165,9 @@ export const settingsRepository = {
         next.spendingReminderEnabled ? 1 : 0,
         next.spendingReminderHour,
         next.biometricLockEnabled ? 1 : 0,
+        next.pinLockEnabled ? 1 : 0,
         next.onboardingCompleted ? 1 : 0,
+        next.guideCompleted ? 1 : 0,
         next.aiEnabled ? 1 : 0,
         next.receiptScannerEnabled ? 1 : 0,
         next.aiAutoSaveEnabled ? 1 : 0,
@@ -177,6 +187,9 @@ export const settingsRepository = {
     await db.withTransactionAsync(async (tx) => {
       await tx.runAsync('DELETE FROM receipt_items');
       await tx.runAsync('DELETE FROM receipts');
+      await tx.runAsync('DELETE FROM recurring_rules');
+      await tx.runAsync('DELETE FROM savings_goals');
+      await tx.runAsync('DELETE FROM transfers');
       await tx.runAsync('DELETE FROM transactions');
       await tx.runAsync('DELETE FROM budgets');
       await tx.runAsync('DELETE FROM wallets');
@@ -196,12 +209,15 @@ export const settingsRepository = {
           notifications_enabled = 0,
           spending_reminder_enabled = 0,
           biometric_lock_enabled = 0,
+          pin_lock_enabled = 0,
           ai_auto_save_enabled = 0,
           ai_active_model_id = NULL,
+          theme = CASE WHEN ? = 1 THEN theme ELSE 'light' END,
           onboarding_completed = ?,
+          guide_completed = ?,
           updated_at = ?
          WHERE id = 1`,
-        [preserveOnboarding ? 1 : 0, now]
+        [preserveOnboarding ? 1 : 0, preserveOnboarding ? 1 : 0, preserveOnboarding ? 1 : 0, now]
       );
     });
     return this.get(db);

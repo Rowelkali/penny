@@ -12,12 +12,13 @@ import { CircleIconButton } from '@/components/common/CircleIconButton';
 import { ConfirmDialog } from '@/components/common/ConfirmDialog';
 import { EmptyState } from '@/components/common/EmptyState';
 import { ScreenContainer } from '@/components/common/ScreenContainer';
+import { ZoomableImageModal } from '@/components/common/ZoomableImageModal';
 import { TransactionForm } from '@/components/transactions/TransactionForm';
 
 export default function TransactionDetailScreen() {
   const palette = useThemePalette();
   const router = useRouter();
-  const { id } = useLocalSearchParams<{ id: string }>();
+  const { id, edit } = useLocalSearchParams<{ id: string; edit?: string }>();
 
   const transactionsWithDetails = usePennyStore((s) => s.transactionsWithDetails);
   const receipts = usePennyStore((s) => s.receipts);
@@ -25,8 +26,9 @@ export default function TransactionDetailScreen() {
   const updateTransaction = usePennyStore((s) => s.updateTransaction);
   const deleteTransaction = usePennyStore((s) => s.deleteTransaction);
 
-  const [editing, setEditing] = useState(false);
+  const [editing, setEditing] = useState(edit === '1');
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [zoomUri, setZoomUri] = useState<string | null>(null);
 
   const tx = transactionsWithDetails.find((t) => t.id === id);
   const linkedReceipt = tx
@@ -182,7 +184,12 @@ export default function TransactionDetailScreen() {
               ]}
             >
               {linkedReceipt.imagePath ? (
-                <Image source={{ uri: linkedReceipt.imagePath }} style={styles.receiptThumb} />
+                <Pressable
+                  onPress={() => setZoomUri(linkedReceipt.imagePath)}
+                  accessibilityLabel="Zoom receipt photo"
+                >
+                  <Image source={{ uri: linkedReceipt.imagePath }} style={styles.receiptThumb} />
+                </Pressable>
               ) : (
                 <View style={[styles.receiptThumbFallback, { backgroundColor: palette.primaryYellowDim }]}>
                   <AppIcon name="receipt" size={20} color={palette.accentText} />
@@ -233,6 +240,13 @@ export default function TransactionDetailScreen() {
           </View>
         </ScrollView>
       )}
+
+      <ZoomableImageModal
+        visible={zoomUri !== null}
+        imageUri={zoomUri}
+        title={linkedReceipt?.merchantName ?? 'Receipt Image'}
+        onClose={() => setZoomUri(null)}
+      />
 
       <ConfirmDialog
         visible={confirmDelete}

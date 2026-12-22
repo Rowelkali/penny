@@ -8,6 +8,7 @@ interface BudgetRow {
   amount_minor: number;
   month: number;
   year: number;
+  rollover_enabled?: number;
   alert_80_sent: number;
   alert_100_sent: number;
   created_at: string;
@@ -21,6 +22,7 @@ function mapBudget(row: BudgetRow): Budget {
     amountMinor: row.amount_minor,
     month: row.month,
     year: row.year,
+    rolloverEnabled: row.rollover_enabled === 1,
     alert80Sent: row.alert_80_sent === 1,
     alert100Sent: row.alert_100_sent === 1,
     createdAt: row.created_at,
@@ -34,6 +36,7 @@ export interface UpsertBudgetInput {
   amountMinor: number;
   month: number;
   year: number;
+  rolloverEnabled?: boolean;
 }
 
 export const budgetRepository = {
@@ -80,15 +83,18 @@ export const budgetRepository = {
     const now = new Date().toISOString();
 
     if (existing) {
+      const rolloverEnabled =
+        input.rolloverEnabled !== undefined ? input.rolloverEnabled : existing.rolloverEnabled;
       await db.runAsync(
         `UPDATE budgets
-         SET amount_minor = ?, alert_80_sent = 0, alert_100_sent = 0, updated_at = ?
+         SET amount_minor = ?, rollover_enabled = ?, alert_80_sent = 0, alert_100_sent = 0, updated_at = ?
          WHERE id = ?`,
-        [amountMinor, now, existing.id]
+        [amountMinor, rolloverEnabled ? 1 : 0, now, existing.id]
       );
       return {
         ...existing,
         amountMinor,
+        rolloverEnabled,
         alert80Sent: false,
         alert100Sent: false,
         updatedAt: now,
@@ -96,10 +102,11 @@ export const budgetRepository = {
     }
 
     const id = input.id ?? generateId('bud');
+    const rolloverEnabled = input.rolloverEnabled ?? false;
     await db.runAsync(
-      `INSERT INTO budgets (id, category_id, amount_minor, month, year, alert_80_sent, alert_100_sent, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?)`,
-      [id, input.categoryId, amountMinor, input.month, input.year, now, now]
+      `INSERT INTO budgets (id, category_id, amount_minor, month, year, rollover_enabled, alert_80_sent, alert_100_sent, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
+      [id, input.categoryId, amountMinor, input.month, input.year, rolloverEnabled ? 1 : 0, now, now]
     );
     return {
       id,
@@ -107,6 +114,7 @@ export const budgetRepository = {
       amountMinor,
       month: input.month,
       year: input.year,
+      rolloverEnabled,
       alert80Sent: false,
       alert100Sent: false,
       createdAt: now,

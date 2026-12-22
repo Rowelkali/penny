@@ -1,10 +1,17 @@
-import React from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import React, { useEffect } from 'react';
+import { StyleSheet, Text, View } from 'react-native';
+import Animated, {
+  Easing,
+  useAnimatedStyle,
+  useSharedValue,
+  withTiming,
+} from 'react-native-reanimated';
 import { useThemePalette } from '@/hooks/useThemePalette';
 import { FONT_FAMILY, FONT_SIZE, RADIUS, SHADOW, SPACING } from '@/theme';
 import type { BudgetWithUtilization } from '@/types/models';
 import { formatCurrency } from '@/utils/currency';
 import { AppIcon } from '@/components/common/AppIcon';
+import { AnimatedPressable } from '@/components/common/Motion';
 
 interface BudgetCardProps {
   budget: BudgetWithUtilization;
@@ -26,9 +33,21 @@ export function BudgetCard({
     budget.status === 'exceeded'
       ? palette.expense
       : budget.status === 'warning'
-        ? palette.primaryYellow
+        ? palette.warning
         : palette.income;
   const fillWidth = Math.max(0, Math.min(100, budget.utilizationPercent));
+  const animatedFill = useSharedValue(0);
+
+  useEffect(() => {
+    animatedFill.value = withTiming(fillWidth, {
+      duration: 550,
+      easing: Easing.out(Easing.cubic),
+    });
+  }, [animatedFill, fillWidth]);
+
+  const fillStyle = useAnimatedStyle(() => ({
+    width: `${animatedFill.value}%`,
+  }));
 
   return (
     <View
@@ -46,52 +65,84 @@ export function BudgetCard({
           <Text style={[styles.title, { color: palette.primaryText }]}>
             {budget.categoryName} Budget
           </Text>
-          <Text style={[styles.subtitle, { color: palette.secondaryText }]}>
-            {Math.round(budget.utilizationPercent)}% utilized
-            {budget.status === 'exceeded'
-              ? ' · Over limit'
-              : budget.status === 'warning'
-                ? ' · Near limit'
-                : ''}
-          </Text>
+          <View style={styles.subtitleRow}>
+            <Text style={[styles.subtitle, { color: palette.secondaryText }]}>
+              {Math.round(budget.utilizationPercent)}% utilized
+              {budget.status === 'exceeded'
+                ? ' · Over limit'
+                : budget.status === 'warning'
+                  ? ' · Near limit'
+                  : ''}
+            </Text>
+            {budget.rolloverMinor > 0 && (
+              <View style={[styles.rolloverPill, { backgroundColor: palette.incomeBg }]}>
+                <Text style={[styles.rolloverText, { color: palette.income }]}>
+                  +{formatCurrency(budget.rolloverMinor, currencyCode, locale, { showDecimals: false })} rolled over
+                </Text>
+              </View>
+            )}
+          </View>
         </View>
 
         <View style={styles.actions}>
-          <Pressable
+          <AnimatedPressable
             onPress={onEdit}
+            scaleDown={0.86}
             hitSlop={8}
-            style={[styles.actionBtn, { backgroundColor: palette.elevatedSurface }]}
+            contentStyle={[styles.actionBtn, { backgroundColor: palette.elevatedSurface }]}
           >
             <AppIcon name="pencil" size={14} color={palette.primaryText} />
-          </Pressable>
-          <Pressable
+          </AnimatedPressable>
+          <AnimatedPressable
             onPress={onDelete}
+            scaleDown={0.86}
             hitSlop={8}
-            style={[styles.actionBtn, { backgroundColor: palette.dangerBg }]}
+            contentStyle={[styles.actionBtn, { backgroundColor: palette.dangerBg }]}
           >
             <AppIcon name="trash-2" size={14} color={palette.expense} />
-          </Pressable>
+          </AnimatedPressable>
         </View>
       </View>
 
-      {/* Progress Track */}
+      {/* Animated Progress Track */}
       <View style={[styles.track, { backgroundColor: palette.elevatedSurface }]}>
-        <View
+        <Animated.View
           style={[
             styles.fill,
-            {
-              width: `${fillWidth}%`,
-              backgroundColor: barColor,
-            },
+            { backgroundColor: barColor },
+            fillStyle,
           ]}
         />
       </View>
 
+      {/* Daily Safe-to-Spend Pace Indicator */}
+      {budget.daysRemainingInMonth > 0 && (
+        <View style={[styles.paceStrip, { backgroundColor: palette.cardBgMuted }]}>
+          <AppIcon
+            name={budget.remainingMinor > 0 ? 'clock' : 'alert-triangle'}
+            size={13}
+            color={budget.remainingMinor > 0 ? palette.accentText : palette.expense}
+          />
+          <Text
+            style={[
+              styles.paceText,
+              { color: budget.remainingMinor > 0 ? palette.primaryText : palette.expense },
+            ]}
+          >
+            {budget.remainingMinor > 0
+              ? `Safe to spend: ${formatCurrency(budget.safeToSpendPerDayMinor, currencyCode, locale, { showDecimals: false })}/day · ${budget.daysRemainingInMonth}d left`
+              : `Limit reached · ${budget.daysRemainingInMonth}d left`}
+          </Text>
+        </View>
+      )}
+
       <View style={styles.metricsRow}>
         <View style={styles.metric}>
-          <Text style={[styles.metricLabel, { color: palette.secondaryText }]}>Budget</Text>
+          <Text style={[styles.metricLabel, { color: palette.secondaryText }]}>
+            {budget.rolloverMinor > 0 ? 'Effective' : 'Budget'}
+          </Text>
           <Text style={[styles.metricVal, { color: palette.primaryText }]}>
-            {formatCurrency(budget.amountMinor, currencyCode, locale, { showDecimals: false })}
+            {formatCurrency(budget.effectiveBudgetMinor, currencyCode, locale, { showDecimals: false })}
           </Text>
         </View>
         <View style={styles.metric}>
@@ -125,7 +176,7 @@ const styles = StyleSheet.create({
     borderRadius: RADIUS.xl,
     borderWidth: 1,
     padding: SPACING.md,
-    gap: SPACING.md,
+    gap: SPACING.sm + 2,
   },
   topRow: {
     flexDirection: 'row',
@@ -147,9 +198,24 @@ const styles = StyleSheet.create({
     fontFamily: FONT_FAMILY.semiBold,
     fontSize: FONT_SIZE.base,
   },
+  subtitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
   subtitle: {
     fontFamily: FONT_FAMILY.regular,
     fontSize: FONT_SIZE.xs,
+  },
+  rolloverPill: {
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: RADIUS.pill,
+  },
+  rolloverText: {
+    fontFamily: FONT_FAMILY.bold,
+    fontSize: 10,
   },
   actions: {
     flexDirection: 'row',
@@ -170,6 +236,19 @@ const styles = StyleSheet.create({
   fill: {
     height: '100%',
     borderRadius: RADIUS.pill,
+  },
+  paceStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: RADIUS.md,
+  },
+  paceText: {
+    fontFamily: FONT_FAMILY.semiBold,
+    fontSize: FONT_SIZE.xs,
+    fontVariant: ['tabular-nums'],
   },
   metricsRow: {
     flexDirection: 'row',

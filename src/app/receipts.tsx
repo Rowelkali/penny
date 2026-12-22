@@ -4,6 +4,7 @@ import {
   Modal,
   Pressable,
   ScrollView,
+  Share,
   StyleSheet,
   Text,
   TextInput,
@@ -21,6 +22,12 @@ import { CircleIconButton } from '@/components/common/CircleIconButton';
 import { ConfirmDialog } from '@/components/common/ConfirmDialog';
 import { EmptyState } from '@/components/common/EmptyState';
 import { ScreenContainer } from '@/components/common/ScreenContainer';
+import { ZoomableImageModal } from '@/components/common/ZoomableImageModal';
+import {
+  ThermalPaperReceipt,
+  buildReceiptNumber,
+  formatPlainTextPaperReceipt,
+} from '@/components/receipts/ThermalPaperReceipt';
 
 export default function ReceiptLibraryScreen() {
   const palette = useThemePalette();
@@ -35,6 +42,8 @@ export default function ReceiptLibraryScreen() {
   const [search, setSearch] = useState('');
   const [selected, setSelected] = useState<ReceiptWithItems | null>(null);
   const [showOcr, setShowOcr] = useState(false);
+  const [detailTab, setDetailTab] = useState<'paper' | 'photo'>('paper');
+  const [zoomUri, setZoomUri] = useState<string | null>(null);
   const [deleteDialog, setDeleteDialog] = useState<'none' | 'image_only' | 'receipt_keep_tx' | 'receipt_and_tx'>('none');
 
   useEffect(() => {
@@ -121,6 +130,7 @@ export default function ReceiptLibraryScreen() {
                 onPress={() => {
                   setSelected(item);
                   setShowOcr(false);
+                  setDetailTab('paper');
                 }}
                 style={({ pressed }) => [
                   styles.receiptCard,
@@ -195,12 +205,81 @@ export default function ReceiptLibraryScreen() {
 
           {selected && (
             <ScrollView contentContainerStyle={styles.detailScroll} showsVerticalScrollIndicator={false}>
-              {selected.imagePath ? (
-                <Image
-                  source={{ uri: selected.imagePath }}
-                  resizeMode="contain"
-                  style={[styles.fullImage, { backgroundColor: palette.secondaryBg }]}
+              {/* Paper Receipt / Original Photo Switch */}
+              <View
+                style={[
+                  styles.detailTabBar,
+                  { backgroundColor: palette.secondaryBg, borderColor: palette.cardBorder },
+                ]}
+              >
+                {(
+                  [
+                    { key: 'paper', label: 'Paper Receipt', icon: 'printer' },
+                    { key: 'photo', label: 'Original Photo', icon: 'image' },
+                  ] as const
+                ).map((tab) => {
+                  const active = detailTab === tab.key;
+                  return (
+                    <Pressable
+                      key={tab.key}
+                      onPress={() => setDetailTab(tab.key)}
+                      style={[
+                        styles.detailTabBtn,
+                        active && { backgroundColor: palette.primaryYellow },
+                      ]}
+                    >
+                      <AppIcon
+                        name={tab.icon}
+                        size={14}
+                        color={active ? palette.onYellow : palette.secondaryText}
+                      />
+                      <Text
+                        style={[
+                          styles.detailTabText,
+                          { color: active ? palette.onYellow : palette.secondaryText },
+                        ]}
+                      >
+                        {tab.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+
+              {detailTab === 'paper' ? (
+                <ThermalPaperReceipt
+                  receiptNumber={buildReceiptNumber(selected.id, selected.transactionDate ?? undefined)}
+                  merchantName={selected.merchantName ?? 'Untitled Receipt'}
+                  documentType={selected.documentType}
+                  transactionDate={selected.transactionDate ?? selected.createdAt.slice(0, 10)}
+                  dateFormat={settings.dateFormat}
+                  currencyCode={selected.currencyCode}
+                  locale={settings.locale}
+                  items={selected.items.map((it) => ({
+                    name: it.name,
+                    quantity: it.quantity,
+                    unitPriceMinor: it.unitPriceMinor,
+                    totalMinor: it.totalMinor,
+                  }))}
+                  totalMinor={selected.amountMinor ?? 0}
                 />
+              ) : selected.imagePath ? (
+                <Pressable
+                  onPress={() => setZoomUri(selected.imagePath)}
+                  accessibilityRole="button"
+                  accessibilityLabel="Tap to zoom receipt image"
+                  style={styles.zoomImageWrap}
+                >
+                  <Image
+                    source={{ uri: selected.imagePath }}
+                    resizeMode="contain"
+                    style={[styles.fullImage, { backgroundColor: palette.secondaryBg }]}
+                  />
+                  <View style={styles.zoomBadge}>
+                    <AppIcon name="zoom-in" size={13} color="#FFF65C" />
+                    <Text style={styles.zoomBadgeText}>Tap to zoom</Text>
+                  </View>
+                </Pressable>
               ) : (
                 <View style={[styles.noImageBox, { backgroundColor: palette.cardBg, borderColor: palette.cardBorder }]}>
                   <AppIcon name="image" size={28} color={palette.secondaryText} />
@@ -285,6 +364,39 @@ export default function ReceiptLibraryScreen() {
               ) : null}
 
               <View style={styles.actionStack}>
+                <Pressable
+                  onPress={() => {
+                    void Share.share({
+                      message: formatPlainTextPaperReceipt({
+                        receiptNumber: buildReceiptNumber(
+                          selected.id,
+                          selected.transactionDate ?? undefined
+                        ),
+                        merchantName: selected.merchantName ?? 'Untitled Receipt',
+                        documentType: selected.documentType,
+                        transactionDate: selected.transactionDate ?? selected.createdAt.slice(0, 10),
+                        dateFormat: settings.dateFormat,
+                        currencyCode: selected.currencyCode,
+                        locale: settings.locale,
+                        items: selected.items.map((it) => ({
+                          name: it.name,
+                          quantity: it.quantity,
+                          unitPriceMinor: it.unitPriceMinor,
+                          totalMinor: it.totalMinor,
+                        })),
+                        totalMinor: selected.amountMinor ?? 0,
+                      }),
+                      title: `${selected.merchantName ?? 'Penny'} Receipt`,
+                    }).catch(() => {});
+                  }}
+                  style={[styles.secondaryBtn, { backgroundColor: palette.cardBg, borderColor: palette.cardBorder }]}
+                >
+                  <AppIcon name="share-2" size={16} color={palette.primaryText} />
+                  <Text style={[styles.secondaryBtnText, { color: palette.primaryText }]}>
+                    Share Paper Receipt
+                  </Text>
+                </Pressable>
+
                 {selected.transactionId && (
                   <Pressable
                     onPress={() => {
@@ -400,6 +512,12 @@ export default function ReceiptLibraryScreen() {
               if (targetId) await deleteReceipt(targetId, true);
             }}
           />
+          <ZoomableImageModal
+            visible={zoomUri !== null}
+            imageUri={zoomUri}
+            title={selected?.merchantName ?? 'Receipt Image'}
+            onClose={() => setZoomUri(null)}
+          />
         </ScreenContainer>
       </Modal>
     </ScreenContainer>
@@ -505,10 +623,50 @@ const styles = StyleSheet.create({
     paddingBottom: SPACING.xxxl,
     gap: SPACING.md,
   },
+  detailTabBar: {
+    flexDirection: 'row',
+    borderRadius: RADIUS.pill,
+    borderWidth: 1,
+    padding: 4,
+    gap: 4,
+  },
+  detailTabBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 9,
+    borderRadius: RADIUS.pill,
+  },
+  detailTabText: {
+    fontFamily: FONT_FAMILY.bold,
+    fontSize: FONT_SIZE.xs,
+  },
+  zoomImageWrap: {
+    position: 'relative',
+  },
   fullImage: {
     width: '100%',
     height: 290,
     borderRadius: RADIUS.xl,
+  },
+  zoomBadge: {
+    position: 'absolute',
+    right: 12,
+    bottom: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: RADIUS.pill,
+    backgroundColor: 'rgba(17, 26, 46, 0.78)',
+  },
+  zoomBadgeText: {
+    fontFamily: FONT_FAMILY.semiBold,
+    fontSize: 11,
+    color: '#F5F7FC',
   },
   noImageBox: {
     height: 120,

@@ -1,7 +1,15 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import Animated, {
+  Easing,
+  useAnimatedStyle,
+  useSharedValue,
+  withSpring,
+  withTiming,
+} from 'react-native-reanimated';
 import { useThemePalette } from '@/hooks/useThemePalette';
 import { FONT_FAMILY, FONT_SIZE, RADIUS, SHADOW, SPACING } from '@/theme';
+import { AnimatedPressable, MOTION_SPRING } from '@/components/common/Motion';
 
 interface ConfirmDialogProps {
   visible: boolean;
@@ -25,50 +33,70 @@ export function ConfirmDialog({
   onCancel,
 }: ConfirmDialogProps) {
   const palette = useThemePalette();
+  const scale = useSharedValue(0.92);
+  const opacity = useSharedValue(0);
+
+  useEffect(() => {
+    if (visible) {
+      scale.value = 0.92;
+      opacity.value = 0;
+      opacity.value = withTiming(1, { duration: 160, easing: Easing.out(Easing.quad) });
+      scale.value = withSpring(1, MOTION_SPRING);
+    }
+  }, [opacity, scale, visible]);
+
+  const cardStyle = useAnimatedStyle(() => ({
+    opacity: opacity.value,
+    transform: [{ scale: scale.value }],
+  }));
 
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onCancel}>
       <Pressable style={[styles.overlay, { backgroundColor: palette.overlay }]} onPress={onCancel}>
-        <Pressable
-          style={[
-            styles.card,
-            SHADOW.card,
-            { backgroundColor: palette.cardBg, borderColor: palette.cardBorder },
-          ]}
-          onPress={() => {}}
-        >
-          <Text style={[styles.title, { color: palette.primaryText }]}>{title}</Text>
-          <Text style={[styles.message, { color: palette.secondaryText }]}>{message}</Text>
-          <View style={styles.actions}>
-            <Pressable
-              onPress={onCancel}
-              style={({ pressed }) => [
-                styles.button,
-                { backgroundColor: palette.elevatedSurface, opacity: pressed ? 0.8 : 1 },
-              ]}
-            >
-              <Text style={[styles.buttonText, { color: palette.primaryText }]}>{cancelLabel}</Text>
-            </Pressable>
-            <Pressable
-              onPress={onConfirm}
-              style={({ pressed }) => [
-                styles.button,
-                {
-                  backgroundColor: destructive ? palette.expense : palette.primaryYellow,
-                  opacity: pressed ? 0.85 : 1,
-                },
-              ]}
-            >
-              <Text
-                style={[
-                  styles.buttonText,
-                  { color: destructive ? palette.white : palette.onYellow },
+        <Pressable onPress={() => {}} style={styles.cardWrap}>
+          <Animated.View
+            style={[
+              styles.card,
+              SHADOW.card,
+              { backgroundColor: palette.cardBg, borderColor: palette.cardBorder },
+              cardStyle,
+            ]}
+          >
+            <Text style={[styles.title, { color: palette.primaryText }]}>{title}</Text>
+            <Text style={[styles.message, { color: palette.secondaryText }]}>{message}</Text>
+            <View style={styles.actions}>
+              <AnimatedPressable
+                scaleDown={0.94}
+                haptic="selection"
+                onPress={onCancel}
+                style={styles.buttonFlex}
+                contentStyle={[styles.button, { backgroundColor: palette.elevatedSurface }]}
+              >
+                <Text style={[styles.buttonText, { color: palette.primaryText }]}>
+                  {cancelLabel}
+                </Text>
+              </AnimatedPressable>
+              <AnimatedPressable
+                scaleDown={0.94}
+                haptic="light"
+                onPress={onConfirm}
+                style={styles.buttonFlex}
+                contentStyle={[
+                  styles.button,
+                  { backgroundColor: destructive ? palette.expense : palette.primaryYellow },
                 ]}
               >
-                {confirmLabel}
-              </Text>
-            </Pressable>
-          </View>
+                <Text
+                  style={[
+                    styles.buttonText,
+                    { color: destructive ? palette.white : palette.onYellow },
+                  ]}
+                >
+                  {confirmLabel}
+                </Text>
+              </AnimatedPressable>
+            </View>
+          </Animated.View>
         </Pressable>
       </Pressable>
     </Modal>
@@ -82,9 +110,12 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     padding: SPACING.xl,
   },
-  card: {
+  cardWrap: {
     width: '100%',
     maxWidth: 380,
+  },
+  card: {
+    width: '100%',
     borderRadius: RADIUS.xl,
     borderWidth: 1,
     padding: SPACING.xl,
@@ -104,8 +135,10 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     gap: SPACING.sm,
   },
-  button: {
+  buttonFlex: {
     flex: 1,
+  },
+  button: {
     paddingVertical: 13,
     borderRadius: RADIUS.pill,
     alignItems: 'center',

@@ -610,4 +610,197 @@ CORNER STORE
         .safe
     ).toBe(true);
   });
+
+  test('pairs stacked column OCR blocks across separator lines without shifting totals', () => {
+    const receipt = `
+CITY MART
+Date: 2026-12-22
+Coffee Beans        150.00
+Oat Milk            125.00
+SUBTOTAL
+VAT
+TOTAL
+CASH
+CHANGE
+------
+245.54
+29.46
+275.00
+500.00
+225.00
+`;
+    const res = analyze(receipt);
+    expect(res.totalMinor).toBe(27500);
+    expect(res.tenderedMinor).toBe(50000);
+    expect(res.changeMinor).toBe(22500);
+    expect(res.taxMinor).toBe(2946);
+  });
+
+  test('classifies CASH TOTAL and TOTAL AMOUNT as explicit final totals (never tendered)', () => {
+    const cashTotalReceipt = `
+NEIGHBORHOOD BAKERY
+Date: 2026-12-22
+Ensaymada          120.00
+Coffee              95.00
+CASH TOTAL: ₱ 215.00
+Change              85.00
+`;
+    expect(analyze(cashTotalReceipt).totalMinor).toBe(21500);
+
+    const totalAmountReceipt = `
+METRO PHARMACY
+Date: 2026-12-22
+Vitamins           450.00
+TOTAL AMOUNT: ₱ 450.00
+`;
+    expect(analyze(totalAmountReceipt).totalMinor).toBe(45000);
+  });
+
+  test('does not sum VAT, cash, and change into a wildly inflated total when TOTAL label is missing', () => {
+    const receipt = `
+CORNER STORE
+Date: 2026-12-22
+Bread               80.00
+Milk               120.00
+VATable Sales      178.57
+12% VAT             21.43
+Cash               500.00
+Change             300.00
+`;
+    const res = analyze(receipt);
+    expect(res.totalMinor).toBe(20000);
+  });
+
+  test('ignores loyalty points and footer lines when computing line items', () => {
+    const receipt = `
+SUPER GROCER
+Date: 2026-12-22
+Rice 5kg           280.00
+Cooking Oil        140.00
+TOTAL DUE          420.00
+Cash               500.00
+Change              80.00
+Loyalty Points      42.00
+Rewards Balance    120.00
+`;
+    const res = analyze(receipt);
+    expect(res.totalMinor).toBe(42000);
+    expect(res.items.length).toBe(2);
+    expect(res.mathCheckPassed).toBe(true);
+  });
+
+  test('parses local LLM major decimals, float minor units, and truncated JSON cleanly', () => {
+    const major = parseAndValidateAiJson(
+      '{"merchant":"Woolworths","total":54.08,"subtotal":49.16,"tax":4.92,"currency":"AUD"}'
+    );
+    expect(major.ok).toBe(true);
+    if (major.ok) {
+      expect(major.data.total_minor).toBe(5408);
+      expect(major.data.subtotal_minor).toBe(4916);
+      expect(major.data.tax_minor).toBe(492);
+    }
+
+    const floatMinor = parseAndValidateAiJson(
+      '{"merchant":"Cafe","total_minor":125.50,"currency":"PHP"}'
+    );
+    expect(floatMinor.ok).toBe(true);
+    if (floatMinor.ok) {
+      expect(floatMinor.data.total_minor).toBe(12550);
+    }
+
+    const truncated = parseAndValidateAiJson(
+      '{"merchant":"Store","total":275.00,"items":[{"name":"Milk","total":190.00}'
+    );
+    expect(truncated.ok).toBe(true);
+    if (truncated.ok) {
+      expect(truncated.data.total_minor).toBe(27500);
+      expect(truncated.data.items.length).toBe(1);
+    }
+  });
+
+  test('repairs 100x under-scaled LLM integer totals and rejects ungrounded hallucinations', () => {
+    const receipt = `
+GREEN CAFE
+Date: 2026-12-22
+Matcha Latte       150.00
+Croissant          125.00
+TOTAL DUE          275.00
+`;
+    // LLM returns integer 275 meaning ₱275.00 (off by 100x) -> auto-repaired to 27500, no false mismatch warning
+    const scaled = analyze(receipt, {
+      aiOutput: {
+        document_type: 'expense_receipt',
+        merchant: 'GREEN CAFE',
+        transaction_type: 'expense',
+        transaction_date: '2026-12-22',
+        currency: 'PHP',
+        subtotal_minor: null,
+        discount_minor: null,
+        tax_minor: null,
+        total_minor: 275,
+        payment_method: null,
+        items: [],
+        suggested_category: 'Food',
+        notes: null,
+        missing_fields: [],
+        warnings: [],
+      },
+    });
+    expect(scaled.totalMinor).toBe(27500);
+    expect(scaled.warnings.some((w) => /differs from detected/i.test(w))).toBe(false);
+
+    // LLM hallucinates 99999 which doesn't exist anywhere on receipt -> rejected in favor of real 27500
+    const hallucinated = analyze(receipt, {
+      aiOutput: {
+        document_type: 'expense_receipt',
+        merchant: 'GREEN CAFE',
+        transaction_type: 'expense',
+        transaction_date: '2026-12-22',
+        currency: 'PHP',
+        subtotal_minor: null,
+        discount_minor: null,
+        tax_minor: null,
+        total_minor: 99999,
+        payment_method: null,
+        items: [],
+        suggested_category: 'Food',
+        notes: null,
+        missing_fields: [],
+        warnings: [],
+      },
+    });
+    expect(hallucinated.totalMinor).toBe(27500);
+    expect(hallucinated.warnings.some((w) => /unverified/i.test(w))).toBe(true);
+  });
+
+  test('grounded local LLM total overrides weak unlabeled fallback', () => {
+    const messyReceipt = `
+QUICK STOP
+Date: 2026-12-22
+45.00
+60.00
+80.00
+120.00
+`;
+    const res = analyze(messyReceipt, {
+      aiOutput: {
+        document_type: 'expense_receipt',
+        merchant: 'QUICK STOP',
+        transaction_type: 'expense',
+        transaction_date: '2026-12-22',
+        currency: 'PHP',
+        subtotal_minor: null,
+        discount_minor: null,
+        tax_minor: null,
+        total_minor: 12000,
+        payment_method: null,
+        items: [],
+        suggested_category: 'Shopping',
+        notes: null,
+        missing_fields: [],
+        warnings: [],
+      },
+    });
+    expect(res.totalMinor).toBe(12000);
+  });
 });

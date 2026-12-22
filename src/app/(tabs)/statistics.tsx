@@ -2,7 +2,6 @@ import React, { useMemo, useState } from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import * as Haptics from 'expo-haptics';
 import { usePennyStore } from '@/store/usePennyStore';
 import { useStatisticsData } from '@/hooks/useStatisticsData';
 import { useDashboardData } from '@/hooks/useDashboardData';
@@ -16,6 +15,7 @@ import { CircleIconButton } from '@/components/common/CircleIconButton';
 import { DatePickerField } from '@/components/common/DatePickerField';
 import { EmptyState } from '@/components/common/EmptyState';
 import { MonthYearPickerModal } from '@/components/common/MonthYearPickerModal';
+import { AnimatedPressable, FadeSlideIn } from '@/components/common/Motion';
 import { ScreenContainer } from '@/components/common/ScreenContainer';
 import { SegmentedControl } from '@/components/common/SegmentedControl';
 import { CategoryDonutChart } from '@/components/charts/CategoryDonutChart';
@@ -129,26 +129,32 @@ export default function StatisticsScreen() {
         </View>
 
         {activeTab === 'categories' ? (
-          <View style={styles.body}>
+          <FadeSlideIn key="categories" offsetY={10} duration={220} style={styles.body}>
             {/* Subtle Month Stepper */}
             <View style={styles.monthBar}>
-              <Pressable
+              <AnimatedPressable
+                scaleDown={0.86}
                 onPress={() => handleStepMonth(-1)}
-                style={[styles.stepBtn, { backgroundColor: palette.secondaryBg }]}
+                contentStyle={[styles.stepBtn, { backgroundColor: palette.secondaryBg }]}
               >
                 <AppIcon name="chevron-left" size={18} color={palette.primaryText} />
-              </Pressable>
-              <Pressable onPress={() => setMonthPickerOpen(true)} style={styles.monthCenter}>
+              </AnimatedPressable>
+              <AnimatedPressable
+                scaleDown={0.95}
+                onPress={() => setMonthPickerOpen(true)}
+                contentStyle={styles.monthCenter}
+              >
                 <Text style={[styles.monthBarText, { color: palette.primaryText }]}>
                   {formatMonthYear(selectedYear, selectedMonth)}
                 </Text>
-              </Pressable>
-              <Pressable
+              </AnimatedPressable>
+              <AnimatedPressable
+                scaleDown={0.86}
                 onPress={() => handleStepMonth(1)}
-                style={[styles.stepBtn, { backgroundColor: palette.secondaryBg }]}
+                contentStyle={[styles.stepBtn, { backgroundColor: palette.secondaryBg }]}
               >
                 <AppIcon name="chevron-right" size={18} color={palette.primaryText} />
-              </Pressable>
+              </AnimatedPressable>
             </View>
 
             {/* Donut Chart matching Screen 2 */}
@@ -167,15 +173,16 @@ export default function StatisticsScreen() {
               <Text style={[styles.subHeading, { color: palette.primaryText }]}>
                 Spending Breakdown
               </Text>
-              <Pressable
+              <AnimatedPressable
+                scaleDown={0.93}
                 onPress={() => router.push('/categories')}
-                style={[styles.manageCatBtn, { backgroundColor: palette.secondaryBg }]}
+                contentStyle={[styles.manageCatBtn, { backgroundColor: palette.secondaryBg }]}
               >
                 <AppIcon name="plus" size={14} color={palette.accentText} />
                 <Text style={[styles.manageCatText, { color: palette.accentText }]}>
                   Categories
                 </Text>
-              </Pressable>
+              </AnimatedPressable>
             </View>
 
             {/* 2-Column Category Grid */}
@@ -221,9 +228,9 @@ export default function StatisticsScreen() {
                 ))}
               </View>
             )}
-          </View>
+          </FadeSlideIn>
         ) : (
-          <View style={styles.body}>
+          <FadeSlideIn key="monthly" offsetY={10} duration={220} style={styles.body}>
             {/* Large Monthly Analytics Card matching Screen 3 */}
             <View
               style={[
@@ -289,13 +296,14 @@ export default function StatisticsScreen() {
                   </View>
                 </View>
 
-                <Pressable
+                <AnimatedPressable
+                  scaleDown={0.88}
                   onPress={() => router.push('/reports')}
-                  style={[styles.moreBtn, { backgroundColor: palette.elevatedSurface }]}
+                  contentStyle={[styles.moreBtn, { backgroundColor: palette.elevatedSurface }]}
                   accessibilityLabel="Open full reports"
                 >
                   <AppIcon name="more-horizontal" size={18} color={palette.primaryText} />
-                </Pressable>
+                </AnimatedPressable>
               </View>
 
               {/* Income / Expense Legend */}
@@ -323,10 +331,11 @@ export default function StatisticsScreen() {
                 {RANGE_OPTIONS.map((opt) => {
                   const active = rangeKey === opt.key;
                   return (
-                    <Pressable
+                    <AnimatedPressable
                       key={opt.key}
+                      scaleDown={0.9}
+                      haptic="selection"
                       onPress={() => {
-                        Haptics.selectionAsync().catch(() => {});
                         if (opt.key === 'CUSTOM') {
                           setDraftStart(customRange.startDate);
                           setDraftEnd(customRange.endDate);
@@ -335,7 +344,8 @@ export default function StatisticsScreen() {
                           setRangeKey(opt.key);
                         }
                       }}
-                      style={[
+                      style={{ flex: 1 }}
+                      contentStyle={[
                         styles.rangePill,
                         {
                           backgroundColor: active ? palette.rangeActiveBg : 'transparent',
@@ -354,7 +364,7 @@ export default function StatisticsScreen() {
                       >
                         {opt.label}
                       </Text>
-                    </Pressable>
+                    </AnimatedPressable>
                   );
                 })}
               </View>
@@ -371,7 +381,7 @@ export default function StatisticsScreen() {
                 </View>
               ))}
             </View>
-          </View>
+          </FadeSlideIn>
         )}
       </ScrollView>
 

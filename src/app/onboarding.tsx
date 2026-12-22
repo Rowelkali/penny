@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   KeyboardAvoidingView,
   Platform,
@@ -11,6 +11,16 @@ import {
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import * as Haptics from 'expo-haptics';
+import Animated, {
+  FadeInLeft,
+  FadeInRight,
+  FadeOutLeft,
+  FadeOutRight,
+  ZoomIn,
+  useAnimatedStyle,
+  useSharedValue,
+  withSpring,
+} from 'react-native-reanimated';
 import { useThemePalette } from '@/hooks/useThemePalette';
 import { usePennyStore } from '@/store/usePennyStore';
 import { SUPPORTED_CURRENCIES, getCurrencyInfo } from '@/constants/currencies';
@@ -19,6 +29,7 @@ import { FONT_FAMILY, FONT_SIZE, RADIUS, SHADOW, SPACING } from '@/theme';
 import type { AccountType } from '@/types/models';
 import { parseAmountToMinor } from '@/utils/currency';
 import { AppIcon } from '@/components/common/AppIcon';
+import { AnimatedPressable, FadeSlideIn, MOTION_SPRING } from '@/components/common/Motion';
 import { ScreenContainer } from '@/components/common/ScreenContainer';
 import { UserAvatar } from '@/components/common/UserAvatar';
 import { WalletIcon } from '@/components/common/WalletIcon';
@@ -27,13 +38,47 @@ import { pickProfileImageFromLibrary } from '@/services/profile/avatarService';
 
 const TOTAL_STEPS = 6;
 
+function ProgressDot({
+  active,
+  completed,
+  activeColor,
+  inactiveColor,
+}: {
+  active: boolean;
+  completed: boolean;
+  activeColor: string;
+  inactiveColor: string;
+}) {
+  const width = useSharedValue(active ? 24 : 8);
+
+  useEffect(() => {
+    width.value = withSpring(active ? 24 : 8, MOTION_SPRING);
+  }, [active, width]);
+
+  const animStyle = useAnimatedStyle(() => ({
+    width: width.value,
+  }));
+
+  return (
+    <Animated.View
+      style={[
+        styles.dot,
+        animStyle,
+        { backgroundColor: active || completed ? activeColor : inactiveColor },
+      ]}
+    />
+  );
+}
+
 export default function OnboardingScreen() {
   const palette = useThemePalette();
   const router = useRouter();
+  const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const categories = usePennyStore((s) => s.categories);
   const completeOnboarding = usePennyStore((s) => s.completeOnboarding);
 
   const [step, setStep] = useState(0);
+  const [direction, setDirection] = useState<1 | -1>(1);
   const [userName, setUserName] = useState('Alex');
   const [avatarUri, setAvatarUri] = useState<string | null>(null);
   const [currencyCode, setCurrencyCode] = useState('PHP');
@@ -100,13 +145,27 @@ export default function OnboardingScreen() {
   };
 
   const goNext = () => {
-    Haptics.selectionAsync().catch(() => {});
-    if (step < TOTAL_STEPS - 1) setStep((s) => s + 1);
+    if (step < TOTAL_STEPS - 1) {
+      setDirection(1);
+      setStep((s) => s + 1);
+      scrollRef.current?.scrollTo({ y: 0, animated: false });
+    }
   };
 
   const goBack = () => {
-    if (step > 0) setStep((s) => s - 1);
+    if (step > 0) {
+      setDirection(-1);
+      setStep((s) => s - 1);
+      scrollRef.current?.scrollTo({ y: 0, animated: false });
+    }
   };
+
+  const activeDotColor = palette.isDark ? palette.primaryYellow : palette.primaryText;
+  const stepEntering =
+    direction > 0
+      ? FadeInRight.duration(260).springify().damping(22).stiffness(240)
+      : FadeInLeft.duration(260).springify().damping(22).stiffness(240);
+  const stepExiting = direction > 0 ? FadeOutLeft.duration(160) : FadeOutRight.duration(160);
 
   return (
     <ScreenContainer edges={['top', 'bottom']}>
@@ -117,50 +176,50 @@ export default function OnboardingScreen() {
         {/* Top Progress Dots */}
         <View style={styles.topBar}>
           {step > 0 ? (
-            <Pressable
+            <AnimatedPressable
+              scaleDown={0.9}
               onPress={goBack}
-              style={[styles.backBtn, { backgroundColor: palette.secondaryBg }]}
+              contentStyle={[styles.backBtn, { backgroundColor: palette.secondaryBg }]}
             >
               <AppIcon name="chevron-left" size={20} color={palette.primaryText} />
-            </Pressable>
+            </AnimatedPressable>
           ) : (
             <View style={styles.backPlaceholder} />
           )}
 
           <View style={styles.dotsRow}>
             {Array.from({ length: TOTAL_STEPS }).map((_, idx) => (
-              <View
+              <ProgressDot
                 key={idx}
-                style={[
-                  styles.dot,
-                  {
-                    width: idx === step ? 24 : 8,
-                    backgroundColor:
-                      idx <= step ? palette.primaryYellow : palette.elevatedSurface,
-                  },
-                ]}
+                active={idx === step}
+                completed={idx < step}
+                activeColor={activeDotColor}
+                inactiveColor={palette.divider}
               />
             ))}
           </View>
 
           {step >= 3 && step <= 4 ? (
-            <Pressable onPress={goNext} hitSlop={8}>
+            <AnimatedPressable scaleDown={0.92} onPress={goNext} hitSlop={8}>
               <Text style={[styles.skipText, { color: palette.secondaryText }]}>Skip</Text>
-            </Pressable>
+            </AnimatedPressable>
           ) : (
             <View style={styles.backPlaceholder} />
           )}
         </View>
 
         <ScrollView
+          ref={scrollRef}
           contentContainerStyle={styles.content}
           showsVerticalScrollIndicator={false}
           keyboardShouldPersistTaps="handled"
         >
+          <Animated.View key={step} entering={stepEntering} exiting={stepExiting}>
           {/* Step 0: Welcome */}
           {step === 0 && (
             <View style={styles.heroCenter}>
-              <View
+              <Animated.View
+                entering={ZoomIn.duration(340).springify().damping(15)}
                 style={[
                   styles.brandCoin,
                   SHADOW.yellowGlow,
@@ -168,13 +227,14 @@ export default function OnboardingScreen() {
                 ]}
               >
                 <Text style={[styles.brandP, { color: palette.onYellow }]}>P</Text>
-              </View>
+              </Animated.View>
               <Text style={[styles.brandTitle, { color: palette.primaryText }]}>Penny</Text>
               <Text style={[styles.tagline, { color: palette.secondaryText }]}>
                 Take control of your money. Understand your spending. Build better financial habits.
               </Text>
 
-              <View style={[styles.nameCard, { backgroundColor: palette.cardBg, borderColor: palette.cardBorder }]}>
+              <FadeSlideIn delay={90} offsetY={14} style={styles.fullWidth}>
+                <View style={[styles.nameCard, { backgroundColor: palette.cardBg, borderColor: palette.cardBorder }]}>
                 <Pressable
                   onPress={async () => {
                     const res = await pickProfileImageFromLibrary(avatarUri);
@@ -210,16 +270,20 @@ export default function OnboardingScreen() {
                     { backgroundColor: palette.elevatedSurface, color: palette.primaryText },
                   ]}
                 />
-              </View>
+                </View>
+              </FadeSlideIn>
             </View>
           )}
 
           {/* Step 1: Offline-First Privacy */}
           {step === 1 && (
             <View style={styles.sectionWrap}>
-              <View style={[styles.featureBadge, { backgroundColor: palette.cardBg }]}>
+              <Animated.View
+                entering={ZoomIn.duration(300).springify().damping(16)}
+                style={[styles.featureBadge, { backgroundColor: palette.cardBg }]}
+              >
                 <AppIcon name="shield-check" size={38} color={palette.income} />
-              </View>
+              </Animated.View>
               <Text style={[styles.title, { color: palette.primaryText }]}>
                 Private by design.{'\n'}100% offline-first.
               </Text>
@@ -232,19 +296,20 @@ export default function OnboardingScreen() {
                   { icon: 'lock', title: 'No account or sign-up', desc: 'Start tracking instantly without an email or password.' },
                   { icon: 'landmark', title: 'No bank linking', desc: 'All wallets and transactions are manual records you control.' },
                   { icon: 'download', title: 'Own your data', desc: 'Export CSV reports or full JSON backups whenever you like.' },
-                ].map((item) => (
-                  <View
-                    key={item.title}
-                    style={[styles.bulletCard, { backgroundColor: palette.cardBg, borderColor: palette.cardBorder }]}
-                  >
-                    <View style={[styles.bulletIcon, { backgroundColor: palette.elevatedSurface }]}>
-                      <AppIcon name={item.icon} size={18} color={palette.primaryYellow} />
+                ].map((item, idx) => (
+                  <FadeSlideIn key={item.title} delay={idx * 65} offsetY={12}>
+                    <View
+                      style={[styles.bulletCard, { backgroundColor: palette.cardBg, borderColor: palette.cardBorder }]}
+                    >
+                      <View style={[styles.bulletIcon, { backgroundColor: palette.elevatedSurface }]}>
+                        <AppIcon name={item.icon} size={18} color={palette.accentText} />
+                      </View>
+                      <View style={styles.bulletCopy}>
+                        <Text style={[styles.bulletTitle, { color: palette.primaryText }]}>{item.title}</Text>
+                        <Text style={[styles.bulletDesc, { color: palette.secondaryText }]}>{item.desc}</Text>
+                      </View>
                     </View>
-                    <View style={styles.bulletCopy}>
-                      <Text style={[styles.bulletTitle, { color: palette.primaryText }]}>{item.title}</Text>
-                      <Text style={[styles.bulletDesc, { color: palette.secondaryText }]}>{item.desc}</Text>
-                    </View>
-                  </View>
+                  </FadeSlideIn>
                 ))}
               </View>
             </View>
@@ -264,13 +329,11 @@ export default function OnboardingScreen() {
                 {SUPPORTED_CURRENCIES.map((c) => {
                   const selected = c.code === currencyCode;
                   return (
-                    <Pressable
+                    <AnimatedPressable
                       key={c.code}
-                      onPress={() => {
-                        Haptics.selectionAsync().catch(() => {});
-                        setCurrencyCode(c.code);
-                      }}
-                      style={[
+                      scaleDown={0.97}
+                      onPress={() => setCurrencyCode(c.code)}
+                      contentStyle={[
                         styles.currencyCard,
                         {
                           backgroundColor: selected ? palette.primaryYellowDim : palette.cardBg,
@@ -281,7 +344,7 @@ export default function OnboardingScreen() {
                       <Text
                         style={[
                           styles.currencySym,
-                          { color: selected ? palette.primaryYellow : palette.primaryText },
+                          { color: selected ? palette.accentText : palette.primaryText },
                         ]}
                       >
                         {c.symbol}
@@ -297,8 +360,8 @@ export default function OnboardingScreen() {
                           {c.name}
                         </Text>
                       </View>
-                      {selected && <AppIcon name="check" size={18} color={palette.primaryYellow} />}
-                    </Pressable>
+                      {selected && <AppIcon name="check" size={18} color={palette.accentText} />}
+                    </AnimatedPressable>
                   );
                 })}
               </View>
@@ -335,8 +398,9 @@ export default function OnboardingScreen() {
                   {WALLET_TYPES.map((wt) => {
                     const active = walletType === wt.type;
                     return (
-                      <Pressable
+                      <AnimatedPressable
                         key={wt.type}
+                        scaleDown={0.94}
                         onPress={() => {
                           setWalletType(wt.type);
                           setWalletIcon(wt.defaultIcon);
@@ -347,7 +411,7 @@ export default function OnboardingScreen() {
                               : prev
                           );
                         }}
-                        style={[
+                        contentStyle={[
                           styles.typeChip,
                           {
                             backgroundColor: active ? `${wt.defaultColor}28` : palette.cardBg,
@@ -359,7 +423,7 @@ export default function OnboardingScreen() {
                         <Text style={[styles.typeChipText, { color: palette.primaryText }]}>
                           {wt.label}
                         </Text>
-                      </Pressable>
+                      </AnimatedPressable>
                     );
                   })}
                 </View>
@@ -381,7 +445,7 @@ export default function OnboardingScreen() {
                   Opening Balance (optional)
                 </Text>
                 <View style={[styles.amountInputWrap, { backgroundColor: palette.elevatedSurface }]}>
-                  <Text style={[styles.symPrefix, { color: palette.primaryYellow }]}>
+                  <Text style={[styles.symPrefix, { color: palette.accentText }]}>
                     {selectedCurrency.symbol}
                   </Text>
                   <TextInput
@@ -413,10 +477,11 @@ export default function OnboardingScreen() {
                   {expenseCategories.slice(0, 6).map((cat) => {
                     const active = budgetCategoryId === cat.id;
                     return (
-                      <Pressable
+                      <AnimatedPressable
                         key={cat.id}
+                        scaleDown={0.94}
                         onPress={() => setBudgetCategoryId(cat.id)}
-                        style={[
+                        contentStyle={[
                           styles.typeChip,
                           {
                             backgroundColor: active ? `${cat.color}28` : palette.cardBg,
@@ -428,7 +493,7 @@ export default function OnboardingScreen() {
                         <Text style={[styles.typeChipText, { color: palette.primaryText }]}>
                           {cat.name}
                         </Text>
-                      </Pressable>
+                      </AnimatedPressable>
                     );
                   })}
                 </View>
@@ -437,7 +502,7 @@ export default function OnboardingScreen() {
                   Monthly Limit ({selectedCurrency.code})
                 </Text>
                 <View style={[styles.amountInputWrap, { backgroundColor: palette.elevatedSurface }]}>
-                  <Text style={[styles.symPrefix, { color: palette.primaryYellow }]}>
+                  <Text style={[styles.symPrefix, { color: palette.accentText }]}>
                     {selectedCurrency.symbol}
                   </Text>
                   <TextInput
@@ -456,9 +521,12 @@ export default function OnboardingScreen() {
           {/* Step 5: Ready */}
           {step === 5 && (
             <View style={styles.heroCenter}>
-              <View style={[styles.readyCircle, { backgroundColor: palette.incomeBg }]}>
+              <Animated.View
+                entering={ZoomIn.duration(340).springify().damping(14)}
+                style={[styles.readyCircle, { backgroundColor: palette.incomeBg }]}
+              >
                 <AppIcon name="check-circle-2" size={50} color={palette.income} />
-              </View>
+              </Animated.View>
               <Text style={[styles.title, { color: palette.primaryText, textAlign: 'center' }]}>
                 You’re all set, {userName.trim() || 'Alex'}!
               </Text>
@@ -466,54 +534,61 @@ export default function OnboardingScreen() {
                 Your default categories are ready and your wallet is set up with no fake demo transactions.
               </Text>
 
-              <View style={[styles.summaryCard, { backgroundColor: palette.cardBg, borderColor: palette.cardBorder }]}>
-                <View style={styles.summaryRow}>
-                  <Text style={[styles.summaryKey, { color: palette.secondaryText }]}>Currency</Text>
-                  <Text style={[styles.summaryVal, { color: palette.primaryText }]}>
-                    {selectedCurrency.symbol} {selectedCurrency.code}
-                  </Text>
+              <FadeSlideIn delay={90} offsetY={14} style={styles.fullWidth}>
+                <View style={[styles.summaryCard, { backgroundColor: palette.cardBg, borderColor: palette.cardBorder }]}>
+                  <View style={styles.summaryRow}>
+                    <Text style={[styles.summaryKey, { color: palette.secondaryText }]}>Currency</Text>
+                    <Text style={[styles.summaryVal, { color: palette.primaryText }]}>
+                      {selectedCurrency.symbol} {selectedCurrency.code}
+                    </Text>
+                  </View>
+                  <View style={styles.summaryRow}>
+                    <Text style={[styles.summaryKey, { color: palette.secondaryText }]}>First Wallet</Text>
+                    <Text style={[styles.summaryVal, { color: palette.primaryText }]}>
+                      {walletName.trim() || 'Cash Wallet'}
+                    </Text>
+                  </View>
+                  <View style={styles.summaryRow}>
+                    <Text style={[styles.summaryKey, { color: palette.secondaryText }]}>Storage</Text>
+                    <Text style={[styles.summaryVal, { color: palette.income }]}>On-Device SQLite</Text>
+                  </View>
                 </View>
-                <View style={styles.summaryRow}>
-                  <Text style={[styles.summaryKey, { color: palette.secondaryText }]}>First Wallet</Text>
-                  <Text style={[styles.summaryVal, { color: palette.primaryText }]}>
-                    {walletName.trim() || 'Cash Wallet'}
-                  </Text>
-                </View>
-                <View style={styles.summaryRow}>
-                  <Text style={[styles.summaryKey, { color: palette.secondaryText }]}>Storage</Text>
-                  <Text style={[styles.summaryVal, { color: palette.income }]}>On-Device SQLite</Text>
-                </View>
-              </View>
+              </FadeSlideIn>
             </View>
           )}
+          </Animated.View>
         </ScrollView>
 
         {/* Bottom CTA */}
         <View style={styles.footer}>
           {step < TOTAL_STEPS - 1 ? (
-            <Pressable
+            <AnimatedPressable
+              scaleDown={0.96}
+              haptic="light"
               onPress={goNext}
-              style={({ pressed }) => [
+              contentStyle={[
                 styles.ctaBtn,
                 SHADOW.yellowGlow,
-                { backgroundColor: palette.primaryYellow, opacity: pressed ? 0.86 : 1 },
+                { backgroundColor: palette.primaryYellow },
               ]}
             >
               <Text style={[styles.ctaText, { color: palette.onYellow }]}>
                 {step === 0 ? 'Get Started' : 'Continue'}
               </Text>
               <AppIcon name="arrow-right" size={18} color={palette.onYellow} strokeWidth={2.5} />
-            </Pressable>
+            </AnimatedPressable>
           ) : (
-            <Pressable
+            <AnimatedPressable
+              scaleDown={0.96}
+              haptic="none"
               onPress={() => handleFinish(false, false)}
               disabled={saving}
-              style={({ pressed }) => [
+              contentStyle={[
                 styles.ctaBtn,
                 SHADOW.yellowGlow,
                 {
                   backgroundColor: palette.primaryYellow,
-                  opacity: saving ? 0.6 : pressed ? 0.86 : 1,
+                  opacity: saving ? 0.6 : 1,
                 },
               ]}
             >
@@ -521,7 +596,7 @@ export default function OnboardingScreen() {
                 {saving ? 'Preparing Penny...' : 'Enter Dashboard'}
               </Text>
               <AppIcon name="arrow-right" size={18} color={palette.onYellow} strokeWidth={2.5} />
-            </Pressable>
+            </AnimatedPressable>
           )}
         </View>
       </KeyboardAvoidingView>
@@ -531,6 +606,7 @@ export default function OnboardingScreen() {
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
+  fullWidth: { width: '100%' },
   topBar: {
     flexDirection: 'row',
     alignItems: 'center',

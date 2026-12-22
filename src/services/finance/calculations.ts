@@ -9,12 +9,16 @@ import type {
   FinancialInsight,
   FinancialReport,
   PeriodSummary,
+  RecurringFrequency,
   ReportGrouping,
   ReportPeriodRow,
+  SavingsGoal,
+  SavingsGoalWithProgress,
   Transaction,
   TrendBucket,
   TrendSeriesResult,
   Wallet,
+  WalletTransfer,
   WalletWithBalance,
   WeekStartDay,
 } from '@/types/models';
@@ -24,12 +28,15 @@ import {
   diffDaysInclusive,
   formatMonthYear,
   formatShortMonthDay,
+  getDaysInMonth,
   getMonthBounds,
   getMonthName,
   getPreviousMonth,
   getShortDayName,
+  getTodayString,
   getWeekStart,
   parseLocalDate,
+  toLocalDateString,
 } from '@/utils/dates';
 
 /**
@@ -37,7 +44,11 @@ import {
  * All monetary amounts are integer minor units (centavos).
  */
 
-export function calculateWalletBalance(wallet: Wallet, transactions: readonly Transaction[]): number {
+export function calculateWalletBalance(
+  wallet: Wallet,
+  transactions: readonly Transaction[],
+  transfers: readonly WalletTransfer[] = []
+): number {
   let balance = wallet.openingBalanceMinor;
   for (const tx of transactions) {
     if (tx.walletId !== wallet.id) continue;
@@ -47,12 +58,21 @@ export function calculateWalletBalance(wallet: Wallet, transactions: readonly Tr
       balance -= tx.amountMinor;
     }
   }
+  for (const trf of transfers) {
+    if (trf.fromWalletId === wallet.id) {
+      balance -= trf.amountMinor + trf.feeMinor;
+    }
+    if (trf.toWalletId === wallet.id) {
+      balance += trf.amountMinor;
+    }
+  }
   return balance;
 }
 
 export function calculateAllWalletBalances(
   wallets: readonly Wallet[],
-  transactions: readonly Transaction[]
+  transactions: readonly Transaction[],
+  transfers: readonly WalletTransfer[] = []
 ): WalletWithBalance[] {
   const deltaByWallet = new Map<string, number>();
   const countByWallet = new Map<string, number>();
@@ -64,6 +84,17 @@ export function calculateAllWalletBalances(
     countByWallet.set(tx.walletId, (countByWallet.get(tx.walletId) ?? 0) + 1);
   }
 
+  for (const trf of transfers) {
+    deltaByWallet.set(
+      trf.fromWalletId,
+      (deltaByWallet.get(trf.fromWalletId) ?? 0) - (trf.amountMinor + trf.feeMinor)
+    );
+    deltaByWallet.set(
+      trf.toWalletId,
+      (deltaByWallet.get(trf.toWalletId) ?? 0) + trf.amountMinor
+    );
+  }
+
   return wallets.map((wallet) => ({
     ...wallet,
     balanceMinor: wallet.openingBalanceMinor + (deltaByWallet.get(wallet.id) ?? 0),
@@ -73,7 +104,8 @@ export function calculateAllWalletBalances(
 
 export function calculateTotalBalance(
   wallets: readonly Wallet[],
-  transactions: readonly Transaction[]
+  transactions: readonly Transaction[],
+  transfers: readonly WalletTransfer[] = []
 ): number {
   const activeIds = new Set<string>();
   let total = 0;
@@ -87,6 +119,15 @@ export function calculateTotalBalance(
   for (const tx of transactions) {
     if (!activeIds.has(tx.walletId)) continue;
     total += tx.type === 'income' ? tx.amountMinor : -tx.amountMinor;
+  }
+
+  for (const trf of transfers) {
+    if (activeIds.has(trf.fromWalletId)) {
+      total -= trf.amountMinor + trf.feeMinor;
+    }
+    if (activeIds.has(trf.toWalletId)) {
+      total += trf.amountMinor;
+    }
   }
 
   return total;
@@ -133,9 +174,10 @@ export function calculateBalanceComparison(
   wallets: readonly Wallet[],
   transactions: readonly Transaction[],
   year: number,
-  month: number
+  month: number,
+  transfers: readonly WalletTransfer[] = []
 ): BalanceComparison {
-  const totalBalanceMinor = calculateTotalBalance(wallets, transactions);
+  const totalBalanceMinor = calculateTotalBalance(wallets, transactions, transfers);
   const currentBounds = getMonthBounds(year, month);
   const prev = getPreviousMonth(year, month);
   const prevBounds = getMonthBounds(prev.year, prev.month);
@@ -613,29 +655,75 @@ export function calculateBudgetUtilizations(
   transactions: readonly Transaction[],
   categories: readonly Category[],
   year: number,
-  month: number
+  month: number,
+  referenceToday?: string
 ): BudgetWithUtilization[] {
   const { startDate, endDate } = getMonthBounds(year, month);
+  const prev = getPreviousMonth(year, month);
+  const prevBounds = getMonthBounds(prev.year, prev.month);
+
   const categoryMap = new Map<string, Category>();
   for (const cat of categories) {
     categoryMap.set(cat.id, cat);
   }
 
   const spentByCategory = new Map<string, number>();
+  const prevSpentByCategory = new Map<string, number>();
   for (const tx of transactions) {
     if (tx.type !== 'expense') continue;
-    if (tx.transactionDate < startDate || tx.transactionDate > endDate) continue;
-    spentByCategory.set(tx.categoryId, (spentByCategory.get(tx.categoryId) ?? 0) + tx.amountMinor);
+    if (tx.transactionDate >= startDate && tx.transactionDate <= endDate) {
+      spentByCategory.set(tx.categoryId, (spentByCategory.get(tx.categoryId) ?? 0) + tx.amountMinor);
+    } else if (tx.transactionDate >= prevBounds.startDate && tx.transactionDate <= prevBounds.endDate) {
+      prevSpentByCategory.set(
+        tx.categoryId,
+        (prevSpentByCategory.get(tx.categoryId) ?? 0) + tx.amountMinor
+      );
+    }
+  }
+
+  const prevBudgetByCategory = new Map<string, Budget>();
+  for (const b of budgets) {
+    if (b.year === prev.year && b.month === prev.month) {
+      prevBudgetByCategory.set(b.categoryId, b);
+    }
+  }
+
+  const todayStr = referenceToday ?? getTodayString();
+  const todayDate = parseLocalDate(todayStr);
+  const todayYear = todayDate.getFullYear();
+  const todayMonth = todayDate.getMonth() + 1;
+  const totalDays = getDaysInMonth(year, month);
+  let daysRemainingInMonth = 0;
+  if (year > todayYear || (year === todayYear && month > todayMonth)) {
+    daysRemainingInMonth = totalDays;
+  } else if (year === todayYear && month === todayMonth) {
+    daysRemainingInMonth = Math.max(1, totalDays - todayDate.getDate() + 1);
   }
 
   return budgets
     .filter((b) => b.year === year && b.month === month)
     .map((budget) => {
       const cat = categoryMap.get(budget.categoryId);
+      let rolloverMinor = 0;
+      if (budget.rolloverEnabled) {
+        const prevBudget = prevBudgetByCategory.get(budget.categoryId);
+        if (prevBudget) {
+          const prevSpent = prevSpentByCategory.get(budget.categoryId) ?? 0;
+          rolloverMinor = Math.max(0, prevBudget.amountMinor - prevSpent);
+        }
+      }
+
+      const effectiveBudgetMinor = budget.amountMinor + rolloverMinor;
       const spentMinor = spentByCategory.get(budget.categoryId) ?? 0;
-      const remainingMinor = budget.amountMinor - spentMinor;
+      const remainingMinor = effectiveBudgetMinor - spentMinor;
       const utilizationPercent =
-        budget.amountMinor > 0 ? Math.round((spentMinor / budget.amountMinor) * 1000) / 10 : 0;
+        effectiveBudgetMinor > 0
+          ? Math.round((spentMinor / effectiveBudgetMinor) * 1000) / 10
+          : 0;
+      const safeToSpendPerDayMinor =
+        remainingMinor > 0 && daysRemainingInMonth > 0
+          ? Math.floor(remainingMinor / daysRemainingInMonth)
+          : 0;
 
       let status: 'safe' | 'warning' | 'exceeded' = 'safe';
       if (utilizationPercent >= 100) status = 'exceeded';
@@ -646,13 +734,126 @@ export function calculateBudgetUtilizations(
         categoryName: cat?.name ?? 'Category',
         categoryIcon: cat?.icon ?? 'layout-grid',
         categoryColor: cat?.color ?? '#A5B0C8',
+        rolloverMinor,
+        effectiveBudgetMinor,
         spentMinor,
         remainingMinor,
         utilizationPercent,
+        daysRemainingInMonth,
+        safeToSpendPerDayMinor,
         status,
       };
     })
     .sort((a, b) => b.utilizationPercent - a.utilizationPercent);
+}
+
+export function calculateOverallSafeToSpend(items: readonly BudgetWithUtilization[]): {
+  totalEffectiveBudgetMinor: number;
+  totalRolloverMinor: number;
+  totalRemainingMinor: number;
+  daysRemainingInMonth: number;
+  safeToSpendPerDayMinor: number;
+} {
+  if (items.length === 0) {
+    return {
+      totalEffectiveBudgetMinor: 0,
+      totalRolloverMinor: 0,
+      totalRemainingMinor: 0,
+      daysRemainingInMonth: 0,
+      safeToSpendPerDayMinor: 0,
+    };
+  }
+  const totalRolloverMinor = items.reduce((s, b) => s + b.rolloverMinor, 0);
+  const totalEffectiveBudgetMinor = items.reduce((s, b) => s + b.effectiveBudgetMinor, 0);
+  const totalSpentMinor = items.reduce((s, b) => s + b.spentMinor, 0);
+  const totalRemainingMinor = totalEffectiveBudgetMinor - totalSpentMinor;
+  const daysRemainingInMonth = items[0]!.daysRemainingInMonth;
+  const safeToSpendPerDayMinor =
+    totalRemainingMinor > 0 && daysRemainingInMonth > 0
+      ? Math.floor(totalRemainingMinor / daysRemainingInMonth)
+      : 0;
+
+  return {
+    totalEffectiveBudgetMinor,
+    totalRolloverMinor,
+    totalRemainingMinor,
+    daysRemainingInMonth,
+    safeToSpendPerDayMinor,
+  };
+}
+
+export function advanceRecurringDate(dateStr: string, frequency: RecurringFrequency): string {
+  switch (frequency) {
+    case 'daily':
+      return addDays(dateStr, 1);
+    case 'weekly':
+      return addDays(dateStr, 7);
+    case 'biweekly':
+      return addDays(dateStr, 14);
+    case 'monthly': {
+      const dt = parseLocalDate(dateStr);
+      const day = dt.getDate();
+      let nextYear = dt.getFullYear();
+      let nextMonth = dt.getMonth() + 2; // 1..12 + 1
+      if (nextMonth > 12) {
+        nextMonth = 1;
+        nextYear += 1;
+      }
+      const clampedDay = Math.min(day, getDaysInMonth(nextYear, nextMonth));
+      return toLocalDateString(new Date(nextYear, nextMonth - 1, clampedDay, 12, 0, 0, 0));
+    }
+    case 'yearly': {
+      const dt = parseLocalDate(dateStr);
+      const nextYear = dt.getFullYear() + 1;
+      const month = dt.getMonth() + 1;
+      const clampedDay = Math.min(dt.getDate(), getDaysInMonth(nextYear, month));
+      return toLocalDateString(new Date(nextYear, month - 1, clampedDay, 12, 0, 0, 0));
+    }
+  }
+}
+
+export function calculateGoalProgress(
+  goal: SavingsGoal,
+  referenceToday?: string
+): SavingsGoalWithProgress {
+  const remainingMinor = Math.max(0, goal.targetAmountMinor - goal.currentAmountMinor);
+  const percent =
+    goal.targetAmountMinor > 0
+      ? Math.min(100, Math.round((goal.currentAmountMinor / goal.targetAmountMinor) * 1000) / 10)
+      : 0;
+
+  let daysRemaining: number | null = null;
+  let recommendedDailyMinor: number | null = null;
+  let recommendedMonthlyMinor: number | null = null;
+
+  if (goal.targetDate && remainingMinor > 0) {
+    const todayStr = referenceToday ?? getTodayString();
+    const today = parseLocalDate(todayStr).getTime();
+    const target = parseLocalDate(goal.targetDate).getTime();
+    const diff = Math.ceil((target - today) / (1000 * 60 * 60 * 24));
+    daysRemaining = Math.max(0, diff);
+    if (daysRemaining > 0) {
+      recommendedDailyMinor = Math.ceil(remainingMinor / daysRemaining);
+      const monthsLeft = Math.max(1, daysRemaining / 30);
+      recommendedMonthlyMinor = Math.ceil(remainingMinor / monthsLeft);
+    } else {
+      recommendedDailyMinor = remainingMinor;
+      recommendedMonthlyMinor = remainingMinor;
+    }
+  } else if (goal.targetDate && remainingMinor === 0) {
+    daysRemaining = 0;
+    recommendedDailyMinor = 0;
+    recommendedMonthlyMinor = 0;
+  }
+
+  return {
+    ...goal,
+    remainingMinor,
+    percent,
+    daysRemaining,
+    recommendedDailyMinor,
+    recommendedMonthlyMinor,
+  };
 }
 
 export function calculateFinancialReport(

@@ -179,8 +179,8 @@ describe('Financial calculation engine', () => {
 
   test('calculates budget utilization thresholds accurately', () => {
     const budgets: Budget[] = [
-      { id: 'b1', categoryId: 'c_food', amountMinor: 250_000, month: 12, year: 2026, alert80Sent: false, alert100Sent: false, createdAt: now, updatedAt: now },
-      { id: 'b2', categoryId: 'c_rent', amountMinor: 700_000, month: 12, year: 2026, alert80Sent: false, alert100Sent: false, createdAt: now, updatedAt: now },
+      { id: 'b1', categoryId: 'c_food', amountMinor: 250_000, month: 12, year: 2026, rolloverEnabled: false, alert80Sent: false, alert100Sent: false, createdAt: now, updatedAt: now },
+      { id: 'b2', categoryId: 'c_rent', amountMinor: 700_000, month: 12, year: 2026, rolloverEnabled: false, alert80Sent: false, alert100Sent: false, createdAt: now, updatedAt: now },
     ];
     const util = calculateBudgetUtilizations(budgets, transactions, categories, 2026, 12);
     const food = util.find((b) => b.categoryId === 'c_food')!;

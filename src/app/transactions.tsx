@@ -20,6 +20,7 @@ import { formatMonthGroupHeader, formatRelativeGroupHeader } from '@/utils/dates
 import { AppIcon } from '@/components/common/AppIcon';
 import { WalletIcon } from '@/components/common/WalletIcon';
 import { CircleIconButton } from '@/components/common/CircleIconButton';
+import { ConfirmDialog } from '@/components/common/ConfirmDialog';
 import { DatePickerField } from '@/components/common/DatePickerField';
 import { EmptyState } from '@/components/common/EmptyState';
 import { ScreenContainer } from '@/components/common/ScreenContainer';
@@ -48,8 +49,11 @@ export default function TransactionHistoryScreen() {
   const categories = usePennyStore((s) => s.categories);
   const wallets = usePennyStore((s) => s.wallets);
   const settings = usePennyStore((s) => s.settings);
+  const duplicateTransaction = usePennyStore((s) => s.duplicateTransaction);
+  const deleteTransaction = usePennyStore((s) => s.deleteTransaction);
 
   const [search, setSearch] = useState('');
+  const [deleteTarget, setDeleteTarget] = useState<TransactionWithDetails | null>(null);
   const [typeFilter, setTypeFilter] = useState<TransactionType | 'all'>(
     params.type === 'income' ? 'income' : params.type === 'expense' ? 'expense' : 'all'
   );
@@ -260,6 +264,13 @@ export default function TransactionHistoryScreen() {
               currencyCode={settings.currencyCode}
               locale={settings.locale}
               onPress={() => router.push({ pathname: '/transaction/[id]', params: { id: item.id } })}
+              onEdit={() =>
+                router.push({ pathname: '/transaction/[id]', params: { id: item.id, edit: '1' } })
+              }
+              onDuplicate={() => {
+                void duplicateTransaction(item);
+              }}
+              onDelete={() => setDeleteTarget(item)}
             />
           </View>
         )}
@@ -430,6 +441,21 @@ export default function TransactionHistoryScreen() {
           </Pressable>
         </Pressable>
       </Modal>
+
+      <ConfirmDialog
+        visible={!!deleteTarget}
+        title="Delete Transaction?"
+        message={`Remove "${deleteTarget?.title ?? ''}"? All balances, budgets, and charts will recalculate immediately.`}
+        confirmLabel="Delete"
+        destructive
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={async () => {
+          if (!deleteTarget) return;
+          const target = deleteTarget;
+          setDeleteTarget(null);
+          await deleteTransaction(target.id);
+        }}
+      />
     </ScreenContainer>
   );
 }

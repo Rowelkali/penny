@@ -1,9 +1,9 @@
 import React from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import * as Haptics from 'expo-haptics';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useThemePalette } from '@/hooks/useThemePalette';
 import { FONT_FAMILY, FONT_SIZE, RADIUS, SPACING } from '@/theme';
 import { AppIcon } from '@/components/common/AppIcon';
+import { AnimatedPressable } from '@/components/common/Motion';
 
 export interface QuickActionItem {
   key: string;
@@ -24,18 +24,16 @@ export function QuickActionsRow({ actions }: { actions: QuickActionItem[] }) {
       contentContainerStyle={styles.row}
     >
       {actions.map((action) => (
-        <Pressable
+        <AnimatedPressable
           key={action.key}
-          onPress={() => {
-            Haptics.selectionAsync().catch(() => {});
-            action.onPress();
-          }}
-          style={({ pressed }) => [
+          scaleDown={0.93}
+          haptic="selection"
+          onPress={action.onPress}
+          contentStyle={[
             styles.pill,
             {
               backgroundColor: palette.cardBg,
               borderColor: palette.cardBorder,
-              opacity: pressed ? 0.8 : 1,
             },
           ]}
         >
@@ -43,7 +41,7 @@ export function QuickActionsRow({ actions }: { actions: QuickActionItem[] }) {
             <AppIcon name={action.icon} size={13} color={action.iconColor} strokeWidth={2.5} />
           </View>
           <Text style={[styles.label, { color: palette.primaryText }]}>{action.label}</Text>
-        </Pressable>
+        </AnimatedPressable>
       ))}
     </ScrollView>
   );

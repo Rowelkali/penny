@@ -1,6 +1,9 @@
 import { useMemo } from 'react';
 import { usePennyStore } from '@/store/usePennyStore';
-import { calculateBudgetUtilizations } from '@/services/finance/calculations';
+import {
+  calculateBudgetUtilizations,
+  calculateOverallSafeToSpend,
+} from '@/services/finance/calculations';
 
 export function useBudgetsData(year: number, month: number) {
   const budgets = usePennyStore((s) => s.budgets);
@@ -11,15 +14,27 @@ export function useBudgetsData(year: number, month: number) {
     const items = calculateBudgetUtilizations(budgets, transactions, categories, year, month);
     const totalBudgetMinor = items.reduce((s, b) => s + b.amountMinor, 0);
     const totalSpentMinor = items.reduce((s, b) => s + b.spentMinor, 0);
-    const totalRemainingMinor = totalBudgetMinor - totalSpentMinor;
+    const {
+      totalEffectiveBudgetMinor,
+      totalRolloverMinor,
+      totalRemainingMinor,
+      daysRemainingInMonth,
+      safeToSpendPerDayMinor,
+    } = calculateOverallSafeToSpend(items);
     const overallPercent =
-      totalBudgetMinor > 0 ? Math.round((totalSpentMinor / totalBudgetMinor) * 1000) / 10 : 0;
+      totalEffectiveBudgetMinor > 0
+        ? Math.round((totalSpentMinor / totalEffectiveBudgetMinor) * 1000) / 10
+        : 0;
 
     return {
       items,
       totalBudgetMinor,
+      totalEffectiveBudgetMinor,
+      totalRolloverMinor,
       totalSpentMinor,
       totalRemainingMinor,
+      daysRemainingInMonth,
+      safeToSpendPerDayMinor,
       overallPercent,
       alertCount: items.filter((b) => b.status === 'warning' || b.status === 'exceeded').length,
     };

@@ -56,7 +56,7 @@ describe('Penny AI — Migration v4, persistence, duplicate detection & Ask Penn
       expect(txns[0]!.receiptId).toBeNull();
 
       const settings = await settingsRepository.get(handle.adapter);
-      expect(settings.theme).toBe('navy');
+      expect(settings.theme).toBe('light');
       expect(settings.currencyCode).toBe('PHP');
       expect(settings.aiEnabled).toBe(true);
       expect(settings.receiptScannerEnabled).toBe(true);

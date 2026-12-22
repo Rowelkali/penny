@@ -150,7 +150,7 @@ export const LIGHT_PALETTE: ColorPalette = {
 };
 
 export function getPalette(theme: ThemeOption): ColorPalette {
+  if (theme === 'navy') return NAVY_PALETTE;
   if (theme === 'oled') return OLED_PALETTE;
-  if (theme === 'light') return LIGHT_PALETTE;
-  return NAVY_PALETTE; // Deep Navy remains the default theme
+  return LIGHT_PALETTE; // Light Mode is the default theme
 }

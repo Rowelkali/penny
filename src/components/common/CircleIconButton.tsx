@@ -1,8 +1,8 @@
 import React from 'react';
-import { Pressable, StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
-import * as Haptics from 'expo-haptics';
+import { StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
 import { useThemePalette } from '@/hooks/useThemePalette';
 import { AppIcon } from './AppIcon';
+import { AnimatedPressable } from './Motion';
 
 interface CircleIconButtonProps {
   icon: string;
@@ -29,14 +29,15 @@ export function CircleIconButton({
 }: CircleIconButtonProps) {
   const palette = useThemePalette();
   return (
-    <Pressable
-      onPress={() => {
-        Haptics.selectionAsync().catch(() => {});
-        onPress();
-      }}
+    <AnimatedPressable
+      onPress={onPress}
+      scaleDown={0.88}
+      pressedOpacity={0.82}
+      haptic="selection"
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel}
-      style={({ pressed }) => [
+      style={style}
+      contentStyle={[
         styles.button,
         {
           width: size,
@@ -44,10 +45,7 @@ export function CircleIconButton({
           borderRadius: size / 2,
           backgroundColor: backgroundColor ?? palette.secondaryBg,
           borderColor: palette.cardBorder,
-          opacity: pressed ? 0.78 : 1,
-          transform: [{ scale: pressed ? 0.94 : 1 }],
         },
-        style,
       ]}
     >
       <AppIcon name={icon} size={iconSize} color={iconColor ?? palette.primaryText} />
@@ -59,7 +57,7 @@ export function CircleIconButton({
           ]}
         />
       )}
-    </Pressable>
+    </AnimatedPressable>
   );
 }
 

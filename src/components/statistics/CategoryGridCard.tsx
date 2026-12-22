@@ -1,10 +1,11 @@
 import React from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 import { useThemePalette } from '@/hooks/useThemePalette';
 import { FONT_FAMILY, FONT_SIZE, RADIUS, SHADOW, SPACING } from '@/theme';
 import type { CategoryBreakdownItem } from '@/types/models';
 import { formatCurrency } from '@/utils/currency';
 import { AppIcon } from '@/components/common/AppIcon';
+import { AnimatedPressable } from '@/components/common/Motion';
 import { MiniProgressRing } from '@/components/charts/MiniProgressRing';
 
 interface CategoryGridCardProps {
@@ -25,15 +26,17 @@ export function CategoryGridCard({
   const isIncrease = (item.momChangePercent ?? 0) > 0;
 
   return (
-    <Pressable
+    <AnimatedPressable
       onPress={onPress}
-      style={({ pressed }) => [
+      scaleDown={0.955}
+      haptic="selection"
+      style={styles.cardFlex}
+      contentStyle={[
         styles.card,
         SHADOW.card,
         {
           backgroundColor: palette.cardBg,
           borderColor: palette.cardBorder,
-          opacity: pressed ? 0.85 : 1,
         },
       ]}
     >
@@ -84,13 +87,15 @@ export function CategoryGridCard({
 
         <MiniProgressRing percentage={item.percentage} color={item.color} />
       </View>
-    </Pressable>
+    </AnimatedPressable>
   );
 }
 
 const styles = StyleSheet.create({
-  card: {
+  cardFlex: {
     flex: 1,
+  },
+  card: {
     borderRadius: RADIUS.xl,
     borderWidth: 1,
     padding: SPACING.md,

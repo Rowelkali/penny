@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   AppState,
+  Platform,
   Pressable,
   StatusBar as RNStatusBar,
   StyleSheet,
@@ -24,17 +25,30 @@ import {
 import { usePennyStore } from '@/store/usePennyStore';
 import { useThemePalette } from '@/hooks/useThemePalette';
 import { authenticateWithBiometrics } from '@/services/security/biometricService';
+import { verifyPinPasscode } from '@/services/security/pinService';
 import { configureNotificationsHandler } from '@/services/notifications/notificationService';
 import { FONT_FAMILY, FONT_SIZE, RADIUS, SHADOW, SPACING } from '@/theme';
 import { AppIcon } from '@/components/common/AppIcon';
 import { ErrorBanner, LoadingState } from '@/components/common/FeedbackStates';
 import { ToastHost } from '@/components/common/ToastHost';
+import { PinPad } from '@/components/security/PinPad';
 
 SplashScreen.preventAutoHideAsync().catch(() => {});
 
-function BiometricLockGate({ onUnlock }: { onUnlock: () => void }) {
+function AppLockGate({
+  biometricEnabled,
+  pinEnabled,
+  onUnlock,
+}: {
+  biometricEnabled: boolean;
+  pinEnabled: boolean;
+  onUnlock: () => void;
+}) {
   const palette = useThemePalette();
   const [failed, setFailed] = useState(false);
+  const [showPin, setShowPin] = useState(!biometricEnabled && pinEnabled);
+  const [pinError, setPinError] = useState<string | null>(null);
+  const [shakeKey, setShakeKey] = useState(0);
 
   const triggerAuth = async () => {
     setFailed(false);
@@ -43,13 +57,44 @@ function BiometricLockGate({ onUnlock }: { onUnlock: () => void }) {
       onUnlock();
     } else {
       setFailed(true);
+      if (pinEnabled) setShowPin(true);
     }
   };
 
   useEffect(() => {
-    triggerAuth();
+    if (biometricEnabled) {
+      void triggerAuth();
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  if (showPin && pinEnabled) {
+    return (
+      <View style={[styles.lockOverlay, { backgroundColor: palette.primaryBg }]}>
+        <PinPad
+          title="Enter Passcode"
+          subtitle="Enter your 4-digit Penny PIN to unlock"
+          errorMessage={pinError}
+          shakeKey={shakeKey}
+          showBiometricButton={biometricEnabled}
+          onBiometricPress={() => {
+            setShowPin(false);
+            void triggerAuth();
+          }}
+          onComplete={async (pin) => {
+            const ok = await verifyPinPasscode(pin);
+            if (ok) {
+              setPinError(null);
+              onUnlock();
+            } else {
+              setPinError('Incorrect PIN. Please try again.');
+              setShakeKey((k) => k + 1);
+            }
+          }}
+        />
+      </View>
+    );
+  }
 
   return (
     <View style={[styles.lockOverlay, { backgroundColor: palette.primaryBg }]}>
@@ -69,6 +114,13 @@ function BiometricLockGate({ onUnlock }: { onUnlock: () => void }) {
         <AppIcon name="fingerprint" size={20} color={palette.onYellow} />
         <Text style={[styles.unlockText, { color: palette.onYellow }]}>Unlock Penny</Text>
       </Pressable>
+      {pinEnabled && (
+        <Pressable onPress={() => setShowPin(true)} style={{ paddingVertical: 10 }}>
+          <Text style={{ fontFamily: FONT_FAMILY.semiBold, fontSize: FONT_SIZE.sm, color: palette.accentText }}>
+            Use 4-Digit PIN Instead
+          </Text>
+        </Pressable>
+      )}
     </View>
   );
 }
@@ -83,6 +135,7 @@ function AppNavigator() {
   const initialize = usePennyStore((s) => s.initialize);
   const onboardingCompleted = usePennyStore((s) => s.settings.onboardingCompleted);
   const biometricLockEnabled = usePennyStore((s) => s.settings.biometricLockEnabled);
+  const pinLockEnabled = usePennyStore((s) => s.settings.pinLockEnabled);
   const isUnlocked = usePennyStore((s) => s.isUnlocked);
   const setUnlocked = usePennyStore((s) => s.setUnlocked);
 
@@ -92,10 +145,11 @@ function AppNavigator() {
     SystemUI.setBackgroundColorAsync(palette.primaryBg).catch(() => {});
   }, [palette.isDark, palette.primaryBg]);
 
-  // Re-lock app when returning from background if biometric lock is enabled
+  // Re-lock app when returning from background if biometric or PIN lock is enabled
   useEffect(() => {
     const sub = AppState.addEventListener('change', (nextState) => {
-      if (nextState === 'background' && usePennyStore.getState().settings.biometricLockEnabled) {
+      const s = usePennyStore.getState().settings;
+      if (nextState === 'background' && (s.biometricLockEnabled || s.pinLockEnabled)) {
         setUnlocked(false);
       }
     });
@@ -132,34 +186,57 @@ function AppNavigator() {
         screenOptions={{
           headerShown: false,
           contentStyle: { backgroundColor: palette.primaryBg },
-          animation: 'slide_from_right',
-          statusBarStyle: palette.isDark ? 'light' : 'dark',
+          animation: Platform.OS === 'ios' ? 'default' : 'ios_from_right',
+          animationDuration: 280,
+          gestureEnabled: true,
+          fullScreenGestureEnabled: true,
         }}
       >
-        <Stack.Screen name="(tabs)" options={{ animation: 'fade' }} />
-        <Stack.Screen name="onboarding" options={{ animation: 'fade' }} />
+        <Stack.Screen name="(tabs)" options={{ animation: 'fade', animationDuration: 220 }} />
+        <Stack.Screen name="onboarding" options={{ animation: 'fade', animationDuration: 260 }} />
         <Stack.Screen
           name="transaction/new"
-          options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
+          options={{
+            presentation: 'modal',
+            animation: 'slide_from_bottom',
+            gestureEnabled: true,
+          }}
         />
         <Stack.Screen
           name="scan-receipt"
-          options={{ presentation: 'fullScreenModal', animation: 'slide_from_bottom' }}
+          options={{
+            presentation: 'fullScreenModal',
+            animation: 'slide_from_bottom',
+            animationDuration: 280,
+          }}
         />
         <Stack.Screen name="receipts" />
-        <Stack.Screen name="ask-ai" />
+        <Stack.Screen
+          name="ask-ai"
+          options={{ animation: 'fade_from_bottom', animationDuration: 240 }}
+        />
         <Stack.Screen name="ai-settings" />
         <Stack.Screen name="transaction/[id]" />
         <Stack.Screen name="transactions" />
         <Stack.Screen name="wallets" />
+        <Stack.Screen name="transfers" />
+        <Stack.Screen name="goals" />
+        <Stack.Screen name="recurring" />
         <Stack.Screen name="budgets" />
         <Stack.Screen name="categories" />
         <Stack.Screen name="reports" />
-        <Stack.Screen name="notifications" />
+        <Stack.Screen
+          name="notifications"
+          options={{ animation: 'fade_from_bottom', animationDuration: 220 }}
+        />
       </Stack>
 
-      {biometricLockEnabled && !isUnlocked && (
-        <BiometricLockGate onUnlock={() => setUnlocked(true)} />
+      {(biometricLockEnabled || pinLockEnabled) && !isUnlocked && (
+        <AppLockGate
+          biometricEnabled={biometricLockEnabled}
+          pinEnabled={pinLockEnabled}
+          onUnlock={() => setUnlocked(true)}
+        />
       )}
 
       <ToastHost />

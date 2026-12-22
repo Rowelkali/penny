@@ -1,6 +1,6 @@
 {
   "name": "penny",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "Offline-first personal finance management mobile application built with Expo, React Native, TypeScript, and SQLite.",
   "license": "MIT",
   "main": "expo-router/entry",

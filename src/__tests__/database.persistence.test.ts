@@ -22,8 +22,13 @@ describe('SQLite migrations, constraints, CRUD, and restart persistence', () => 
       expect(cats.length).toBe(15);
       expect(txns.length).toBe(0);
       expect(settings.currencyCode).toBe('PHP');
-      expect(settings.theme).toBe('navy'); // Dark mode MUST remain default
+      expect(settings.theme).toBe('light'); // Light mode is the default theme
       expect(settings.onboardingCompleted).toBe(false);
+      expect(settings.guideCompleted).toBe(false);
+
+      await settingsRepository.update(handle.adapter, { guideCompleted: true });
+      const updated = await settingsRepository.get(handle.adapter);
+      expect(updated.guideCompleted).toBe(true);
     } finally {
       handle.close();
     }

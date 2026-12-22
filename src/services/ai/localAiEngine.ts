@@ -6,6 +6,7 @@ import type {
   ScanMode,
 } from '@/types/models';
 import { getOcrEngineInfo } from './ocrEngine';
+import { normalizeMessyOcrText } from './receiptParser';
 import { parseAndValidateAiJson } from './receiptSchemas';
 
 interface ExecutorchLLMConfig {
@@ -683,14 +684,13 @@ function buildExtractionPrompt(
   return [
     'You are Penny AI, a strict offline receipt JSON extractor.',
     'Return ONLY valid JSON matching the schema below. Never invent missing values — use null.',
-    'Always target the FINAL TOTAL DUE / GRAND TOTAL / AMOUNT PAID — never confuse subtotal, VAT/GST, savings/discount, cash tendered, or change with total_minor.',
-    'If the printed final total is missing or unreadable, calculate total_minor from sum(item total_minor) - discount_minor + applicable exclusive tax/charges.',
-    'All monetary amounts must be integer minor units (e.g., 150.00 -> 15000).',
+    'Always target the FINAL TOTAL DUE / GRAND TOTAL / AMOUNT PAID / CASH TOTAL — never confuse subtotal, VAT/GST, savings/discount, cash tendered, or change with total.',
+    'Use printed DECIMAL numbers exactly as shown on the receipt (e.g., 275.00, NOT 27500). If the printed total is missing, compute total = sum(items total) - discount + exclusive tax.',
     `Scan mode: ${scanMode}. App currency: ${preferredCurrency}.`,
     `Categories: ${catNames}.`,
-    'Schema: {"document_type":"expense_receipt|income_receipt|invoice|payment_confirmation|utility_bill|unknown","merchant":string|null,"transaction_type":"expense|income|unknown","transaction_date":"YYYY-MM-DD"|null,"currency":"PHP"|null,"subtotal_minor":int|null,"discount_minor":int|null,"tax_minor":int|null,"total_minor":int|null,"payment_method":string|null,"items":[{"name":string,"quantity":number,"unit_price_minor":int|null,"total_minor":int,"suggested_category":string|null}],"suggested_category":string|null,"notes":string|null,"missing_fields":string[],"warnings":string[]}',
+    'Schema: {"document_type":"expense_receipt|income_receipt|invoice|payment_confirmation|utility_bill|unknown","merchant":string|null,"transaction_type":"expense|income|unknown","transaction_date":"YYYY-MM-DD"|null,"currency":"PHP"|null,"subtotal":number|null,"discount":number|null,"tax":number|null,"total":number|null,"payment_method":string|null,"items":[{"name":string,"quantity":number,"unit_price":number|null,"total":number,"suggested_category":string|null}],"suggested_category":string|null,"notes":string|null,"missing_fields":string[],"warnings":string[]}',
     'OCR TEXT:',
-    ocrText.slice(0, 1800),
+    ocrText.slice(0, 2200),
   ].join('\n');
 }
 
@@ -764,10 +764,11 @@ export async function runLocalAiReceiptExtraction(params: {
     });
 
     session = await exec.createLLMChatSession(localModel, {
-      generationConfig: { temperature: 0, maxNewTokens: 320 },
+      generationConfig: { temperature: 0, maxNewTokens: 512 },
     });
+    const cleanedOcr = normalizeMessyOcrText(params.ocrText);
     const prompt = buildExtractionPrompt(
-      params.ocrText,
+      cleanedOcr,
       params.scanMode,
       params.categories,
       params.preferredCurrency

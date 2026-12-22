@@ -4,6 +4,7 @@ import {
   Modal,
   Pressable,
   ScrollView,
+  Share,
   StatusBar as RNStatusBar,
   StyleSheet,
   Switch,
@@ -18,6 +19,7 @@ import * as ImagePicker from 'expo-image-picker';
 import * as Haptics from 'expo-haptics';
 import Animated, {
   Easing,
+  FadeInDown,
   useAnimatedStyle,
   useSharedValue,
   withRepeat,
@@ -53,8 +55,14 @@ import { AppIcon } from '@/components/common/AppIcon';
 import { CircleIconButton } from '@/components/common/CircleIconButton';
 import { DatePickerField } from '@/components/common/DatePickerField';
 import { ScreenContainer } from '@/components/common/ScreenContainer';
+import {
+  ThermalPaperReceipt,
+  buildReceiptNumber,
+  formatPlainTextPaperReceipt,
+  type ThermalPaperReceiptProps,
+} from '@/components/receipts/ThermalPaperReceipt';
 
-type ScannerStep = 'capture' | 'preview' | 'processing' | 'review';
+type ScannerStep = 'capture' | 'preview' | 'processing' | 'review' | 'generated';
 
 const SAMPLE_RECEIPT_TEXT = `SM SUPERMARKET MANILA
 OFFICIAL RECEIPT
@@ -225,6 +233,9 @@ export default function ScanReceiptScreen() {
   const [showRawOcr, setShowRawOcr] = useState(false);
   const [showItems, setShowItems] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [reviewTab, setReviewTab] = useState<'edit' | 'paper'>('edit');
+  const [generatedReceiptData, setGeneratedReceiptData] =
+    useState<ThermalPaperReceiptProps | null>(null);
 
   // Editable form fields
   const [title, setTitle] = useState('');
@@ -310,6 +321,7 @@ export default function ScanReceiptScreen() {
     setWalletId(res.suggestedWalletId ?? activeWallets[0]?.id ?? '');
     setNotes(res.notes ?? '');
     setShowRawOcr(res.confidence.level === 'low' || res.totalMinor === null);
+    setReviewTab('edit');
     setFormError(null);
   };
 
@@ -406,7 +418,7 @@ export default function ScanReceiptScreen() {
           finalImageUri && settings.aiRetainReceiptImages
             ? await persistReceiptImage(finalImageUri)
             : null;
-        await saveReceiptAndTransaction({
+        const savedRes = await saveReceiptAndTransaction({
           existingReceiptId: params.rescanReceiptId ?? null,
           isAutoSaved: true,
           transaction: {
@@ -439,7 +451,37 @@ export default function ScanReceiptScreen() {
             })),
           },
         });
-        router.back();
+        const catName =
+          categories.find((c) => c.id === res.suggestedCategoryId)?.name ?? null;
+        const walName =
+          wallets.find((w) => w.id === res.suggestedWalletId)?.name ?? null;
+        setGeneratedReceiptData({
+          receiptNumber: buildReceiptNumber(savedRes.receipt.id, res.transactionDate),
+          merchantName: res.merchantName ?? 'Scanned Receipt',
+          documentType: res.documentType,
+          transactionDate: res.transactionDate,
+          dateFormat: settings.dateFormat,
+          currencyCode: res.currencyCode,
+          locale: settings.locale,
+          categoryName: catName,
+          walletName: walName,
+          paymentMethod: res.paymentMethod,
+          items: res.items.map((it) => ({
+            name: it.name,
+            quantity: it.quantity,
+            unitPriceMinor: it.unitPriceMinor,
+            totalMinor: it.totalMinor,
+          })),
+          subtotalMinor: res.subtotalMinor,
+          discountMinor: res.discountMinor,
+          serviceChargeMinor: res.serviceChargeMinor,
+          taxMinor: res.taxMinor,
+          totalMinor: res.totalMinor,
+          tenderedMinor: res.tenderedMinor,
+          changeMinor: res.changeMinor,
+          notes: res.notes,
+        });
+        setStep('generated');
         return;
       }
 
@@ -606,7 +648,7 @@ export default function ScanReceiptScreen() {
           ? await persistReceiptImage(workingUri)
           : null;
 
-      await saveReceiptAndTransaction({
+      const savedRes = await saveReceiptAndTransaction({
         existingReceiptId: params.rescanReceiptId ?? null,
         isAutoSaved: false,
         transaction: {
@@ -640,7 +682,46 @@ export default function ScanReceiptScreen() {
         },
       });
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-      router.back();
+      const catName = categories.find((c) => c.id === categoryId)?.name ?? null;
+      const walName = wallets.find((w) => w.id === walletId)?.name ?? null;
+      const rateLabel =
+        isForeignCurrency && convertCurrency && parsedRate
+          ? formatExchangeRateLabel(normalizedReceiptCurrency, appCurrency, parsedRate)
+          : null;
+      setGeneratedReceiptData({
+        receiptNumber: buildReceiptNumber(savedRes.receipt.id, txDate),
+        merchantName: trimmedTitle,
+        documentType: analysis?.documentType ?? 'expense_receipt',
+        transactionDate: txDate,
+        dateFormat: settings.dateFormat,
+        currencyCode: normalizedReceiptCurrency,
+        locale: settings.locale,
+        convertedAmountMinor:
+          isForeignCurrency && convertCurrency && conversionPreview
+            ? conversionPreview.convertedMinor
+            : null,
+        convertedCurrencyCode:
+          isForeignCurrency && convertCurrency && conversionPreview ? appCurrency : null,
+        exchangeRateLabel: rateLabel,
+        categoryName: catName,
+        walletName: walName,
+        paymentMethod: analysis?.paymentMethod ?? null,
+        items: (analysis?.items ?? []).map((it) => ({
+          name: it.name,
+          quantity: it.quantity,
+          unitPriceMinor: it.unitPriceMinor,
+          totalMinor: it.totalMinor,
+        })),
+        subtotalMinor: analysis?.subtotalMinor ?? null,
+        discountMinor: analysis?.discountMinor ?? null,
+        serviceChargeMinor: analysis?.serviceChargeMinor ?? null,
+        taxMinor: analysis?.taxMinor ?? null,
+        totalMinor: receiptAmtMinor,
+        tenderedMinor: analysis?.tenderedMinor ?? null,
+        changeMinor: analysis?.changeMinor ?? null,
+        notes: finalNotes || null,
+      });
+      setStep('generated');
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Failed to save transaction.');
     } finally {
@@ -1067,7 +1148,96 @@ export default function ScanReceiptScreen() {
     );
   }
 
-  // STEP 4: AI Review & Confirm (with Currency Conversion)
+  // STEP 5: Printed Digital Paper Receipt Confirmation
+  if (step === 'generated' && generatedReceiptData) {
+    return (
+      <ScreenContainer edges={['top', 'bottom']}>
+        <ExpoStatusBar style={palette.isDark ? 'light' : 'dark'} />
+        <View style={styles.header}>
+          <View style={styles.spacer} />
+          <Text style={[styles.title, { color: palette.primaryText }]}>Digital Receipt</Text>
+          <CircleIconButton
+            icon="x"
+            accessibilityLabel="Close"
+            onPress={() => router.back()}
+          />
+        </View>
+
+        <ScrollView
+          showsVerticalScrollIndicator={false}
+          contentContainerStyle={styles.generatedScroll}
+        >
+          <View style={[styles.savedBadge, { backgroundColor: palette.incomeBg }]}>
+            <AppIcon name="check-circle-2" size={16} color={palette.income} />
+            <Text style={[styles.savedBadgeText, { color: palette.income }]}>
+              Saved to Wallet &amp; Receipt Library
+            </Text>
+          </View>
+
+          <Animated.View
+            entering={FadeInDown.duration(440).springify().damping(20)}
+            style={styles.printedPaperWrap}
+          >
+            <ThermalPaperReceipt {...generatedReceiptData} />
+          </Animated.View>
+
+          <View style={styles.generatedActions}>
+            <Pressable
+              onPress={() => {
+                void Share.share({
+                  message: formatPlainTextPaperReceipt(generatedReceiptData),
+                  title: `${generatedReceiptData.merchantName} Receipt`,
+                }).catch(() => {});
+              }}
+              style={[
+                styles.genSecondaryBtn,
+                { backgroundColor: palette.cardBg, borderColor: palette.cardBorder },
+              ]}
+            >
+              <AppIcon name="share-2" size={16} color={palette.primaryText} />
+              <Text style={[styles.genSecondaryText, { color: palette.primaryText }]}>
+                Share Receipt
+              </Text>
+            </Pressable>
+
+            <Pressable
+              onPress={() => {
+                setGeneratedReceiptData(null);
+                setAnalysis(null);
+                setWorkingUri(null);
+                setOriginalUri(null);
+                setImageHash(null);
+                setStep('capture');
+              }}
+              style={[
+                styles.genSecondaryBtn,
+                { backgroundColor: palette.cardBg, borderColor: palette.cardBorder },
+              ]}
+            >
+              <AppIcon name="scan-line" size={16} color={palette.primaryText} />
+              <Text style={[styles.genSecondaryText, { color: palette.primaryText }]}>
+                Scan Another
+              </Text>
+            </Pressable>
+          </View>
+
+          <Pressable
+            onPress={() => router.back()}
+            style={[
+              styles.genDoneBtn,
+              SHADOW.yellowGlow,
+              { backgroundColor: palette.primaryYellow },
+            ]}
+          >
+            <AppIcon name="check" size={18} color={palette.onYellow} strokeWidth={2.6} />
+            <Text style={[styles.primaryBtnText, { color: palette.onYellow }]}>Done</Text>
+          </Pressable>
+        </ScrollView>
+      </ScreenContainer>
+    );
+  }
+
+  // STEP 4: AI Review & Confirm (with Currency Conversion + Live Paper Receipt Preview)
   const conf = analysis?.confidence;
   const confColor =
     conf?.level === 'high'
@@ -1098,6 +1268,93 @@ export default function ScanReceiptScreen() {
       </View>
 
       <ScrollView contentContainerStyle={styles.reviewScroll} showsVerticalScrollIndicator={false}>
+        {/* Edit Fields / Live Paper Preview Switch */}
+        <View
+          style={[
+            styles.reviewTabBar,
+            { backgroundColor: palette.secondaryBg, borderColor: palette.cardBorder },
+          ]}
+        >
+          {(
+            [
+              { key: 'edit', label: 'Edit Fields', icon: 'pencil' },
+              { key: 'paper', label: 'Paper Preview', icon: 'printer' },
+            ] as const
+          ).map((tab) => {
+            const active = reviewTab === tab.key;
+            return (
+              <Pressable
+                key={tab.key}
+                onPress={() => setReviewTab(tab.key)}
+                style={[
+                  styles.reviewTabBtn,
+                  active && { backgroundColor: palette.primaryYellow },
+                ]}
+              >
+                <AppIcon
+                  name={tab.icon}
+                  size={14}
+                  color={active ? palette.onYellow : palette.secondaryText}
+                />
+                <Text
+                  style={[
+                    styles.reviewTabText,
+                    { color: active ? palette.onYellow : palette.secondaryText },
+                  ]}
+                >
+                  {tab.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+
+        {reviewTab === 'paper' && (
+          <View style={styles.printedPaperWrap}>
+            <ThermalPaperReceipt
+              receiptNumber={buildReceiptNumber(null, txDate)}
+              merchantName={title.trim() || analysis?.merchantName || 'Untitled Receipt'}
+              documentType={analysis?.documentType ?? 'expense_receipt'}
+              transactionDate={txDate}
+              dateFormat={settings.dateFormat}
+              currencyCode={normalizedReceiptCurrency}
+              locale={settings.locale}
+              convertedAmountMinor={
+                isForeignCurrency && convertCurrency && conversionPreview
+                  ? conversionPreview.convertedMinor
+                  : null
+              }
+              convertedCurrencyCode={
+                isForeignCurrency && convertCurrency && conversionPreview ? appCurrency : null
+              }
+              exchangeRateLabel={
+                isForeignCurrency && convertCurrency && parsedRate
+                  ? formatExchangeRateLabel(normalizedReceiptCurrency, appCurrency, parsedRate)
+                  : null
+              }
+              categoryName={categories.find((c) => c.id === categoryId)?.name ?? null}
+              walletName={wallets.find((w) => w.id === walletId)?.name ?? null}
+              paymentMethod={analysis?.paymentMethod ?? null}
+              items={(analysis?.items ?? []).map((it) => ({
+                name: it.name,
+                quantity: it.quantity,
+                unitPriceMinor: it.unitPriceMinor,
+                totalMinor: it.totalMinor,
+              }))}
+              subtotalMinor={analysis?.subtotalMinor ?? null}
+              discountMinor={analysis?.discountMinor ?? null}
+              serviceChargeMinor={analysis?.serviceChargeMinor ?? null}
+              taxMinor={analysis?.taxMinor ?? null}
+              totalMinor={rawReceiptMinor ?? analysis?.totalMinor ?? 0}
+              tenderedMinor={analysis?.tenderedMinor ?? null}
+              changeMinor={analysis?.changeMinor ?? null}
+              notes={notes.trim() || null}
+            />
+          </View>
+        )}
+
+        {reviewTab === 'edit' && (
+          <>
         {/* Top Summary Card with Thumbnail + Confidence */}
         <View
           style={[
@@ -1738,6 +1995,8 @@ export default function ScanReceiptScreen() {
             )}
           </View>
         )}
+          </>
+        )}
 
         {/* Confirm / Cancel Buttons */}
         <View style={styles.reviewFooter}>
@@ -1766,6 +2025,73 @@ export default function ScanReceiptScreen() {
 }
 
 const styles = StyleSheet.create({
+  reviewTabBar: {
+    flexDirection: 'row',
+    borderRadius: RADIUS.pill,
+    borderWidth: 1,
+    padding: 4,
+    gap: 4,
+  },
+  reviewTabBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 9,
+    borderRadius: RADIUS.pill,
+  },
+  reviewTabText: {
+    fontFamily: FONT_FAMILY.bold,
+    fontSize: FONT_SIZE.xs,
+  },
+  generatedScroll: {
+    paddingHorizontal: SPACING.lg,
+    paddingBottom: SPACING.xxxl,
+    gap: SPACING.md,
+  },
+  savedBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'center',
+    gap: 6,
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: RADIUS.pill,
+  },
+  savedBadgeText: {
+    fontFamily: FONT_FAMILY.bold,
+    fontSize: FONT_SIZE.xs,
+  },
+  printedPaperWrap: {
+    paddingVertical: 4,
+  },
+  generatedActions: {
+    flexDirection: 'row',
+    gap: SPACING.sm,
+  },
+  genSecondaryBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 13,
+    borderRadius: RADIUS.pill,
+    borderWidth: 1,
+  },
+  genSecondaryText: {
+    fontFamily: FONT_FAMILY.semiBold,
+    fontSize: FONT_SIZE.sm,
+  },
+  genDoneBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingVertical: 15,
+    borderRadius: RADIUS.pill,
+  },
   header: {
     flexDirection: 'row',
     alignItems: 'center',

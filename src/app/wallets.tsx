@@ -30,6 +30,7 @@ export default function WalletsScreen() {
   const router = useRouter();
   const wallets = usePennyStore((s) => s.wallets);
   const transactions = usePennyStore((s) => s.transactions);
+  const transfers = usePennyStore((s) => s.transfers);
   const settings = usePennyStore((s) => s.settings);
   const addWallet = usePennyStore((s) => s.addWallet);
   const updateWallet = usePennyStore((s) => s.updateWallet);
@@ -38,8 +39,8 @@ export default function WalletsScreen() {
   const deleteWallet = usePennyStore((s) => s.deleteWallet);
 
   const walletBalances = useMemo(
-    () => calculateAllWalletBalances(wallets, transactions),
-    [wallets, transactions]
+    () => calculateAllWalletBalances(wallets, transactions, transfers),
+    [wallets, transactions, transfers]
   );
   const activeWallets = walletBalances.filter((w) => !w.isArchived);
   const archivedWallets = walletBalances.filter((w) => w.isArchived);
@@ -177,9 +178,32 @@ export default function WalletsScreen() {
         <View style={[styles.infoBanner, { backgroundColor: palette.secondaryBg, borderColor: palette.cardBorder }]}>
           <AppIcon name="info" size={16} color={palette.accentText} />
           <Text style={[styles.infoText, { color: palette.secondaryText }]}>
-            Wallets are manual local records. Balances are calculated dynamically from opening balance + income − expenses.
+            Wallets are manual local records. Balances include opening balance + income − expenses ± transfers.
           </Text>
         </View>
+
+        {activeWallets.length >= 2 && (
+          <Pressable
+            onPress={() => router.push('/transfers')}
+            style={[
+              styles.transferBar,
+              { backgroundColor: palette.cardBg, borderColor: palette.cardBorder },
+            ]}
+          >
+            <View style={[styles.transferIconWrap, { backgroundColor: `${palette.chartBlue}22` }]}>
+              <AppIcon name="arrow-left-right" size={16} color={palette.chartBlue} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.cardName, { color: palette.primaryText }]}>
+                Transfer Between Wallets
+              </Text>
+              <Text style={[styles.cardSub, { color: palette.secondaryText }]}>
+                Move money without inflating income or expenses
+              </Text>
+            </View>
+            <AppIcon name="chevron-right" size={16} color={palette.secondaryText} />
+          </Pressable>
+        )}
 
         {activeWallets.length === 0 && archivedWallets.length === 0 ? (
           <EmptyState
@@ -408,6 +432,21 @@ const styles = StyleSheet.create({
     fontFamily: FONT_FAMILY.regular,
     fontSize: FONT_SIZE.xs,
     lineHeight: 17,
+  },
+  transferBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.sm,
+    padding: SPACING.md,
+    borderRadius: RADIUS.lg,
+    borderWidth: 1,
+  },
+  transferIconWrap: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   group: {
     gap: SPACING.sm,

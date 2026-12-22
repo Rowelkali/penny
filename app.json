@@ -3,24 +3,25 @@
     "name": "Penny",
     "slug": "penny",
     "owner": "devsegura-2",
-    "version": "1.4.0",
+    "version": "1.5.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "penny",
     "userInterfaceStyle": "automatic",
-    "backgroundColor": "#111A2E",
+    "backgroundColor": "#F4F6FB",
     "ios": {
       "supportsTablet": false,
       "bundleIdentifier": "com.pennyfinance.app",
-      "buildNumber": "5",
+      "buildNumber": "6",
       "infoPlist": {
         "NSFaceIDUsageDescription": "Use Face ID to unlock Penny and keep your local financial records private.",
-        "ITSAppUsesNonExemptEncryption": false
+        "ITSAppUsesNonExemptEncryption": false,
+        "UIViewControllerBasedStatusBarAppearance": false
       }
     },
     "android": {
       "package": "com.pennyfinance.app",
-      "versionCode": 5,
+      "versionCode": 6,
       "adaptiveIcon": {
         "backgroundColor": "#111A2E",
         "foregroundImage": "./assets/images/android-icon-foreground.png",
@@ -49,7 +50,7 @@
       [
         "expo-splash-screen",
         {
-          "backgroundColor": "#111A2E",
+          "backgroundColor": "#F4F6FB",
           "image": "./assets/images/splash-icon.png",
           "imageWidth": 120
         }

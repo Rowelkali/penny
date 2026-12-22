@@ -6,4 +6,7 @@ export { categoryRepository } from './repositories/categoryRepository';
 export { transactionRepository } from './repositories/transactionRepository';
 export { budgetRepository } from './repositories/budgetRepository';
 export { receiptRepository } from './repositories/receiptRepository';
+export { transferRepository } from './repositories/transferRepository';
+export { recurringRepository } from './repositories/recurringRepository';
+export { goalRepository } from './repositories/goalRepository';
 export { settingsRepository, DEFAULT_SETTINGS } from './repositories/settingsRepository';

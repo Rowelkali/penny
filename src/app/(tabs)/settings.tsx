@@ -27,12 +27,19 @@ import {
   takeProfilePhotoWithCamera,
 } from '@/services/profile/avatarService';
 import { authenticateWithBiometrics, isBiometricAvailable } from '@/services/security/biometricService';
+import {
+  clearPinPasscode,
+  setPinPasscode,
+  verifyPinPasscode,
+} from '@/services/security/pinService';
 import { FONT_FAMILY, FONT_SIZE, RADIUS, SHADOW, SPACING } from '@/theme';
 import type { BackupAnalysis, DateFormatOption, ThemeOption } from '@/types/models';
 import { AppIcon } from '@/components/common/AppIcon';
 import { ConfirmDialog } from '@/components/common/ConfirmDialog';
+import { AnimatedPressable } from '@/components/common/Motion';
 import { ScreenContainer } from '@/components/common/ScreenContainer';
 import { UserAvatar } from '@/components/common/UserAvatar';
+import { PinPad } from '@/components/security/PinPad';
 
 const DATE_FORMATS: DateFormatOption[] = ['MMM D, YYYY', 'YYYY-MM-DD', 'MM/DD/YYYY', 'DD/MM/YYYY'];
 
@@ -44,9 +51,16 @@ const THEME_OPTIONS: {
   cardSwatch: string;
 }[] = [
   {
+    key: 'light',
+    label: 'Light Mode',
+    description: 'Default clean daylight theme',
+    bgSwatch: '#F4F6FB',
+    cardSwatch: '#FFFFFF',
+  },
+  {
     key: 'navy',
     label: 'Deep Navy',
-    description: 'Default dark theme',
+    description: 'Classic dark navy theme',
     bgSwatch: '#111A2E',
     cardSwatch: '#232F50',
   },
@@ -57,17 +71,10 @@ const THEME_OPTIONS: {
     bgSwatch: '#080D18',
     cardSwatch: '#161F36',
   },
-  {
-    key: 'light',
-    label: 'Light Mode',
-    description: 'Clean daylight appearance',
-    bgSwatch: '#F4F6FB',
-    cardSwatch: '#FFFFFF',
-  },
 ];
 
 function getThemeLabel(theme: ThemeOption): string {
-  return THEME_OPTIONS.find((t) => t.key === theme)?.label ?? 'Deep Navy';
+  return THEME_OPTIONS.find((t) => t.key === theme)?.label ?? 'Light Mode';
 }
 
 export default function SettingsScreen() {
@@ -78,6 +85,7 @@ export default function SettingsScreen() {
   const settings = usePennyStore((s) => s.settings);
   const transactionsWithDetails = usePennyStore((s) => s.transactionsWithDetails);
   const updateSettings = usePennyStore((s) => s.updateSettings);
+  const startInteractiveGuide = usePennyStore((s) => s.startInteractiveGuide);
   const restoreFromBackup = usePennyStore((s) => s.restoreFromBackup);
   const clearAllData = usePennyStore((s) => s.clearAllData);
   const showToast = usePennyStore((s) => s.showToast);
@@ -94,6 +102,10 @@ export default function SettingsScreen() {
   const [backupAnalysis, setBackupAnalysis] = useState<BackupAnalysis | null>(null);
   const [bioLabel, setBioLabel] = useState('Biometric Lock');
   const [bioSupported, setBioSupported] = useState(false);
+  const [pinModalStep, setPinModalStep] = useState<'closed' | 'enter_new' | 'confirm_new' | 'verify_remove'>('closed');
+  const [pinDraft, setPinDraft] = useState('');
+  const [pinError, setPinError] = useState<string | null>(null);
+  const [pinShakeKey, setPinShakeKey] = useState(0);
 
   useEffect(() => {
     isBiometricAvailable().then((info) => {
@@ -188,50 +200,64 @@ export default function SettingsScreen() {
     rightElement?: React.ReactNode;
     isLast?: boolean;
     danger?: boolean;
-  }) => (
-    <Pressable
-      onPress={opts.onPress}
-      disabled={!opts.onPress}
-      style={({ pressed }) => [
-        styles.row,
-        !opts.isLast && { borderBottomWidth: 1, borderBottomColor: palette.divider },
-        opts.onPress && pressed && { opacity: 0.72 },
-      ]}
-    >
-      <View
-        style={[
-          styles.rowIcon,
-          { backgroundColor: opts.danger ? palette.dangerBg : `${opts.iconColor ?? palette.accentText}22` },
-        ]}
-      >
-        <AppIcon
-          name={opts.icon}
-          size={17}
-          color={opts.danger ? palette.expense : opts.iconColor ?? palette.accentText}
-        />
-      </View>
-      <View style={styles.rowCopy}>
-        <Text style={[styles.rowTitle, { color: opts.danger ? palette.expense : palette.primaryText }]}>
-          {opts.title}
-        </Text>
-        {opts.subtitle ? (
-          <Text style={[styles.rowSub, { color: palette.secondaryText }]}>{opts.subtitle}</Text>
-        ) : null}
-      </View>
-      {opts.rightElement ? (
-        opts.rightElement
-      ) : (
-        <View style={styles.rowRight}>
-          {opts.value ? (
-            <Text style={[styles.rowVal, { color: palette.secondaryText }]}>{opts.value}</Text>
-          ) : null}
-          {opts.onPress ? (
-            <AppIcon name="chevron-right" size={16} color={palette.mutedText} />
+  }) => {
+    const inner = (
+      <>
+        <View
+          style={[
+            styles.rowIcon,
+            { backgroundColor: opts.danger ? palette.dangerBg : `${opts.iconColor ?? palette.accentText}22` },
+          ]}
+        >
+          <AppIcon
+            name={opts.icon}
+            size={17}
+            color={opts.danger ? palette.expense : opts.iconColor ?? palette.accentText}
+          />
+        </View>
+        <View style={styles.rowCopy}>
+          <Text style={[styles.rowTitle, { color: opts.danger ? palette.expense : palette.primaryText }]}>
+            {opts.title}
+          </Text>
+          {opts.subtitle ? (
+            <Text style={[styles.rowSub, { color: palette.secondaryText }]}>{opts.subtitle}</Text>
           ) : null}
         </View>
-      )}
-    </Pressable>
-  );
+        {opts.rightElement ? (
+          opts.rightElement
+        ) : (
+          <View style={styles.rowRight}>
+            {opts.value ? (
+              <Text style={[styles.rowVal, { color: palette.secondaryText }]}>{opts.value}</Text>
+            ) : null}
+            {opts.onPress ? (
+              <AppIcon name="chevron-right" size={16} color={palette.mutedText} />
+            ) : null}
+          </View>
+        )}
+      </>
+    );
+
+    const borderStyle = !opts.isLast
+      ? { borderBottomWidth: 1, borderBottomColor: palette.divider }
+      : undefined;
+
+    if (!opts.onPress) {
+      return <View style={[styles.row, borderStyle]}>{inner}</View>;
+    }
+
+    return (
+      <AnimatedPressable
+        onPress={opts.onPress}
+        scaleDown={0.982}
+        pressedOpacity={0.86}
+        haptic="selection"
+        contentStyle={[styles.row, borderStyle]}
+      >
+        {inner}
+      </AnimatedPressable>
+    );
+  };
 
   return (
     <ScreenContainer>
@@ -245,12 +271,14 @@ export default function SettingsScreen() {
         <Text style={[styles.pageTitle, { color: palette.primaryText }]}>Settings</Text>
 
         {/* Profile Card */}
-        <Pressable
+        <AnimatedPressable
+          scaleDown={0.975}
+          haptic="selection"
           onPress={() => {
             setNameDraft(settings.userName);
             setNameModalOpen(true);
           }}
-          style={[styles.profileCard, SHADOW.card, { backgroundColor: palette.cardBg, borderColor: palette.cardBorder }]}
+          contentStyle={[styles.profileCard, SHADOW.card, { backgroundColor: palette.cardBg, borderColor: palette.cardBorder }]}
         >
           <UserAvatar
             name={settings.userName}
@@ -265,7 +293,7 @@ export default function SettingsScreen() {
             </Text>
           </View>
           <AppIcon name="pencil" size={16} color={palette.secondaryText} />
-        </Pressable>
+        </AnimatedPressable>
 
         {/* Penny AI & Receipts */}
         <Text style={[styles.sectionTitle, { color: palette.secondaryText }]}>
@@ -333,6 +361,16 @@ export default function SettingsScreen() {
             title: 'Financial Reports',
             subtitle: 'Daily, weekly, monthly & annual summaries',
             onPress: () => router.push('/reports'),
+          })}
+          {renderSettingRow({
+            icon: 'help-circle',
+            iconColor: palette.primaryYellow,
+            title: 'Interactive App Tour',
+            subtitle: 'Step-by-step guide to every button & feature',
+            onPress: () => {
+              startInteractiveGuide();
+              router.navigate('/(tabs)');
+            },
             isLast: true,
           })}
         </View>
@@ -403,6 +441,26 @@ export default function SettingsScreen() {
             ),
           })}
           {renderSettingRow({
+            icon: 'key-round',
+            iconColor: palette.accentText,
+            title: '4-Digit PIN Passcode',
+            subtitle: settings.pinLockEnabled
+              ? 'Enabled as lock & biometric fallback'
+              : 'Add a local 4-digit fallback passcode',
+            rightElement: (
+              <Switch
+                value={settings.pinLockEnabled}
+                onValueChange={(next) => {
+                  setPinError(null);
+                  setPinDraft('');
+                  setPinModalStep(next ? 'enter_new' : 'verify_remove');
+                }}
+                trackColor={{ false: palette.elevatedSurface, true: palette.isDark ? palette.primaryYellow : palette.accentText }}
+                thumbColor={palette.white}
+              />
+            ),
+          })}
+          {renderSettingRow({
             icon: 'shield-check',
             iconColor: palette.chartBlue,
             title: 'Data Privacy & Security Model',
@@ -426,7 +484,7 @@ export default function SettingsScreen() {
             icon: 'download',
             iconColor: palette.chartBlue,
             title: 'Export JSON Backup',
-            subtitle: 'Full snapshot of wallets, categories, budgets & txns',
+            subtitle: 'Wallets, txns, budgets, transfers, goals & recurring',
             onPress: handleExportJson,
           })}
           {renderSettingRow({
@@ -453,7 +511,7 @@ export default function SettingsScreen() {
             icon: 'info',
             iconColor: palette.secondaryText,
             title: 'Version',
-            value: '1.0.0',
+            value: '1.5.0',
           })}
           {renderSettingRow({
             icon: 'shield',
@@ -758,6 +816,73 @@ export default function SettingsScreen() {
           await clearAllData();
         }}
       />
+
+      {/* 4-Digit PIN Setup / Remove Modal */}
+      <Modal
+        visible={pinModalStep !== 'closed'}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setPinModalStep('closed')}
+      >
+        <View style={[styles.pinOverlay, { backgroundColor: palette.primaryBg }]}>
+          <PinPad
+            key={pinModalStep}
+            title={
+              pinModalStep === 'enter_new'
+                ? 'Set 4-Digit PIN'
+                : pinModalStep === 'confirm_new'
+                  ? 'Confirm Your PIN'
+                  : 'Enter Current PIN'
+            }
+            subtitle={
+              pinModalStep === 'enter_new'
+                ? 'Stored as a salted SHA-256 hash inside SecureStore.'
+                : pinModalStep === 'confirm_new'
+                  ? 'Re-enter your 4-digit passcode to confirm.'
+                  : 'Confirm your passcode to turn off PIN lock.'
+            }
+            errorMessage={pinError}
+            shakeKey={pinShakeKey}
+            onCancel={() => {
+              setPinModalStep('closed');
+              setPinDraft('');
+              setPinError(null);
+            }}
+            onComplete={async (pin) => {
+              if (pinModalStep === 'enter_new') {
+                setPinDraft(pin);
+                setPinError(null);
+                setPinModalStep('confirm_new');
+              } else if (pinModalStep === 'confirm_new') {
+                if (pin !== pinDraft) {
+                  setPinError('PINs did not match. Try again.');
+                  setPinShakeKey((k) => k + 1);
+                  return;
+                }
+                await setPinPasscode(pin);
+                await updateSettings({ pinLockEnabled: true });
+                setPinModalStep('closed');
+                setPinDraft('');
+                setPinError(null);
+                showToast('4-digit PIN passcode enabled', 'success');
+              } else if (pinModalStep === 'verify_remove') {
+                const ok = await verifyPinPasscode(pin);
+                if (!ok) {
+                  setPinError('Incorrect PIN.');
+                  setPinShakeKey((k) => k + 1);
+                  return;
+                }
+                await clearPinPasscode();
+                await updateSettings({ pinLockEnabled: false });
+                setPinModalStep('closed');
+                setPinDraft('');
+                setPinError(null);
+                showToast('PIN passcode disabled', 'info');
+              }
+            }}
+          />
+        </View>
+      </Modal>
     </ScreenContainer>
   );
 }
@@ -896,4 +1021,9 @@ const styles = StyleSheet.create({
     borderRadius: 6,
   },
   restoreBtns: { gap: SPACING.xs },
+  pinOverlay: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
 });

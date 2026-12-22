@@ -154,6 +154,8 @@ export const walletRepository = {
 
   async deleteWithTransactions(db: DatabaseAdapter, id: string): Promise<void> {
     await db.withTransactionAsync(async (tx) => {
+      await tx.runAsync('DELETE FROM recurring_rules WHERE wallet_id = ?', [id]);
+      await tx.runAsync('DELETE FROM transfers WHERE from_wallet_id = ? OR to_wallet_id = ?', [id, id]);
       await tx.runAsync('DELETE FROM transactions WHERE wallet_id = ?', [id]);
       await tx.runAsync('DELETE FROM wallets WHERE id = ?', [id]);
     });

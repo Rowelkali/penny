@@ -5,11 +5,12 @@ import { budgetRepository } from '@/database/repositories/budgetRepository';
 import { categoryRepository } from '@/database/repositories/categoryRepository';
 import { transactionRepository } from '@/database/repositories/transactionRepository';
 import { calculateBudgetUtilizations } from '@/services/finance/calculations';
-import type { Settings } from '@/types/models';
+import type { RecurringRule, Settings } from '@/types/models';
 import { formatCurrency } from '@/utils/currency';
 import { parseLocalDate } from '@/utils/dates';
 
 const REMINDER_IDENTIFIER = 'penny-daily-spending-reminder';
+const RECURRING_PREFIX = 'penny-recurring-';
 
 let handlerConfigured = false;
 
@@ -180,4 +181,69 @@ export async function evaluateAndDispatchBudgetAlerts(
   }
 
   return triggered;
+}
+
+/**
+ * Syncs local scheduled reminders for active recurring bills/income.
+ * Runs 100% offline via expo-notifications — no push server required.
+ */
+export async function syncRecurringReminders(
+  rules: readonly RecurringRule[],
+  notificationsEnabled: boolean
+): Promise<void> {
+  if (Platform.OS === 'web') return;
+  configureNotificationsHandler();
+
+  try {
+    const scheduled = await Notifications.getAllScheduledNotificationsAsync();
+    for (const req of scheduled) {
+      if (req.identifier.startsWith(RECURRING_PREFIX)) {
+        await Notifications.cancelScheduledNotificationAsync(req.identifier);
+      }
+    }
+  } catch {
+    return;
+  }
+
+  if (!notificationsEnabled) return;
+
+  try {
+    const perm = await Notifications.getPermissionsAsync();
+    if (perm.status !== 'granted') return;
+  } catch {
+    return;
+  }
+
+  const now = Date.now();
+  for (const rule of rules) {
+    if (!rule.isActive || !rule.reminderEnabled) continue;
+    const parts = rule.nextDueDate.split('-').map(Number);
+    const y = parts[0];
+    const m = parts[1];
+    const d = parts[2];
+    if (!y || !m || !d) continue;
+
+    // Schedule at 9:00 AM local time on due date
+    const triggerDate = new Date(y, m - 1, d, 9, 0, 0, 0);
+    if (triggerDate.getTime() <= now + 60_000) continue;
+
+    try {
+      await Notifications.scheduleNotificationAsync({
+        identifier: `${RECURRING_PREFIX}${rule.id}`,
+        content: {
+          title:
+            rule.type === 'income'
+              ? `Expected income: ${rule.title}`
+              : `Bill due: ${rule.title}`,
+          body: 'Tap Penny → Recurring to log this in one tap.',
+        },
+        trigger: {
+          type: Notifications.SchedulableTriggerInputTypes.DATE,
+          date: triggerDate,
+        },
+      });
+    } catch {
+      // Never block app flow if scheduling fails
+    }
+  }
 }
