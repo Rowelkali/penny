@@ -6,6 +6,7 @@ node_modules/
 landing/
 docs/
 video/
+facebook-promo/
 coverage/
 src/__tests__/
 *.db

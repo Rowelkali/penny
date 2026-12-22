@@ -685,7 +685,7 @@ function buildExtractionPrompt(
     'You are Penny AI, a strict offline receipt JSON extractor.',
     'Return ONLY valid JSON matching the schema below. Never invent missing values — use null.',
     'Always target the FINAL TOTAL DUE / GRAND TOTAL / AMOUNT PAID / CASH TOTAL — never confuse subtotal, VAT/GST, Less: VAT, savings/discount, cash tendered, or change with total.',
-    'Use printed DECIMAL numbers exactly as shown on the receipt (e.g., 275.00, NOT 27500). If the printed total is missing, compute total = sum(items total) - discount + exclusive tax.',
+    'Use printed DECIMAL numbers exactly as shown on the receipt (e.g., 275.00, NOT 27500). Never invent subtotal, tax, discount, or total — use null if uncertain, and NEVER convert percentages like (8.25%) into tax money.',
     'Never copy blank form column headers (Item Description, Nature of Service, Registered Name, Sold To, Quantity, Unit Price, Amount) as items, and NEVER repeat the same item in a loop; if handwritten items are unreadable, return "items": [].',
     'Ignore BIR printer permit footer dates (Date Issued, Date of Accreditation, Valid Until); extract only the transaction DATE near the top.',
     'Use the business/store name at the top as merchant, NEVER the city, province, or country line (e.g., Sultan Kudarat, Philippines).',

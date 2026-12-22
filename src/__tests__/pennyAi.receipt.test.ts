@@ -1075,4 +1075,255 @@ Change 115.00
     expect(res.totalMinor).toBe(138500);
     expect(res.mathCheckPassed).toBe(true);
   });
+
+  test('parses Riverside Market inline 4-column table receipt accurately (15 items, $128.76, Food, USD)', () => {
+    const receipt = `
+Riverside Market
+FRESH FOOD • GREAT PRICES • LOCAL
+8421 West Maple Ave
+Riverton, TX 78662
+(830) 555-0199
+Store #0427 Reg 3 Tran #689423
+09/27/2026 04:18 PM Cashier: JESS
+ITEM QTY PRICE TOTAL
+Good Warrior Meat Sticks 1 $6.99 $6.99
+WASA Crispbread 1 $3.49 $3.49
+Hellmann's Mayonnaise 1 $5.29 $5.29
+Seedlip 1 $27.99 $27.99
+Apothic Wine 1 $11.99 $11.99
+Marca Prosecco 1 $16.99 $16.99
+Dark Horse Wine 1 $10.99 $10.99
+Pepsi 2 $2.49 $4.98
+CESAR Wet Dog Food 3 $1.29 $3.87
+TEMPTATIONS Lickable Spoons 1 $4.99 $4.99
+TEMPTATIONS Lickable Puree 1 $4.99 $4.99
+Clos du Bois Wine 1 $12.99 $12.99
+OLIPOP Caramel Apple 1 $2.79 $2.79
+Klondike Bars 1 $5.99 $5.99
+Klondike Sandwiches 1 $5.99 $5.99
+SUBTOTAL $118.95
+TAX (8.25%) $9.81
+TOTAL $128.76
+DEBIT CARD $128.76
+Card #: **** ***** **** 4128
+Auth #: 682971
+Ref #: 309482
+Thank you for shopping at Riverside Market!
+`;
+    const res = analyze(receipt, { scanMode: 'auto', autoSaveEnabled: true });
+
+    expect(res.merchantName).toBe('Riverside Market');
+    expect(res.currencyCode).toBe('USD');
+    expect(res.transactionDate).toBe('2026-09-27');
+    expect(res.transactionType).toBe('expense');
+    expect(res.subtotalMinor).toBe(11895);
+    expect(res.taxMinor).toBe(981);
+    expect(res.totalMinor).toBe(12876);
+    expect(res.paymentMethod).toBe('Card');
+    expect(res.suggestedCategoryName).toBe('Food');
+    expect(res.items).toHaveLength(15);
+    const pepsi = res.items.find((it) => it.name === 'Pepsi');
+    expect(pepsi?.quantity).toBe(2);
+    expect(pepsi?.unitPriceMinor).toBe(249);
+    expect(pepsi?.totalMinor).toBe(498);
+    const cesar = res.items.find((it) => /CESAR/i.test(it.name));
+    expect(cesar?.quantity).toBe(3);
+    expect(cesar?.totalMinor).toBe(387);
+    // Printed items sum to $130.32 while printed subtotal is $118.95 — must keep printed $128.76 & warn honestly
+    expect(res.mathCheckPassed).toBe(false);
+    expect(res.confidence.level).not.toBe('high');
+    expect(res.confidence.canAutoSave).toBe(false);
+  });
+
+  test('parses Riverside Market in Apple Vision column-major order and rejects hallucinated 0.5B LLM values', () => {
+    const columnMajorReceipt = `
+Riverside Market
+FRESH FOOD • GREAT PRICES • LOCAL
+8421 West Maple Ave
+Riverton, TX 78662
+(830) 555-0199
+Store #0427
+Reg 3
+Tran #689423
+09/27/2026 04:18 PM
+Cashier: JESS
+ITEM
+Good Warrior Meat Sticks
+WASA Crispbread
+Hellmann's Mayonnaise
+Seedlip
+Apothic Wine
+Marca Prosecco
+Dark Horse Wine
+Pepsi
+CESAR Wet Dog Food
+TEMPTATIONS Lickable Spoons
+TEMPTATIONS Lickable Puree
+Clos du Bois Wine
+OLIPOP Caramel Apple
+Klondike Bars
+Klondike Sandwiches
+QTY
+1
+1
+1
+1
+1
+1
+1
+2
+3
+1
+1
+1
+1
+1
+1
+PRICE
+$6.99
+$3.49
+$5.29
+$27.99
+$11.99
+$16.99
+$10.99
+$2.49
+$1.29
+$4.99
+$4.99
+$12.99
+$2.79
+$5.99
+$5.99
+TOTAL
+$6.99
+$3.49
+$5.29
+$27.99
+$11.99
+$16.99
+$10.99
+$4.98
+$3.87
+$4.99
+$4.99
+$12.99
+$2.79
+$5.99
+$5.99
+SUBTOTAL
+TAX (8.25%)
+TOTAL
+DEBIT CARD
+Card #: **** ***** **** 4128
+Auth #: 682971
+Ref #: 309482
+$118.95
+$9.81
+$128.76
+$128.76
+Thank you for shopping at Riverside Market!
+`;
+    const buggyAi = parseAndValidateAiJson(
+      JSON.stringify({
+        document_type: 'expense_receipt',
+        merchant: 'Riverside Market',
+        transaction_type: 'expense',
+        transaction_date: '2026-09-27',
+        currency: 'USD',
+        subtotal: 699,
+        tax: 0.25,
+        total: 699,
+        payment_method: 'card',
+        items: [],
+      })
+    );
+    expect(buggyAi.ok).toBe(true);
+
+    const res = analyze(columnMajorReceipt, {
+      scanMode: 'auto',
+      autoSaveEnabled: true,
+      aiOutput: buggyAi.ok ? buggyAi.data : null,
+    });
+
+    expect(res.merchantName).toBe('Riverside Market');
+    expect(res.currencyCode).toBe('USD');
+    expect(res.transactionDate).toBe('2026-09-27');
+    expect(res.subtotalMinor).toBe(11895); // NOT hallucinated 69900!
+    expect(res.taxMinor).toBe(981); // NOT hallucinated 25!
+    expect(res.totalMinor).toBe(12876); // NOT column-header $6.99!
+    expect(res.items).toHaveLength(15);
+    expect(res.suggestedCategoryName).toBe('Food');
+    expect(res.confidence.level).not.toBe('high');
+    expect(res.confidence.score).toBeLessThanOrEqual(72);
+    expect(res.confidence.canAutoSave).toBe(false);
+  });
+
+  test('never adopts ungrounded LLM subtotal/tax/discount, guards TAX (8.25), and categorizes WHOLE FOODS as Food', () => {
+    const wholeFoods = `
+WHOLE FOODS
+Date: 2023-09-18
+SUBTOTAL
+TAX (8.25)
+TOTAL
+$55.62
+`;
+    const wfRes = analyze(wholeFoods, {
+      aiOutput: {
+        document_type: 'expense_receipt',
+        merchant: 'WHOLE FOODS',
+        transaction_type: 'expense',
+        transaction_date: '2023-09-18',
+        currency: 'USD',
+        subtotal_minor: 69900,
+        discount_minor: 50000,
+        tax_minor: 25,
+        total_minor: 5562,
+        payment_method: null,
+        items: [],
+        suggested_category: null,
+        notes: null,
+        missing_fields: [],
+        warnings: [],
+      },
+    });
+    expect(wfRes.suggestedCategoryName).toBe('Food');
+    expect(wfRes.subtotalMinor).toBeNull(); // ungrounded 69900 rejected
+    expect(wfRes.discountMinor).toBeNull(); // ungrounded 50000 rejected
+    expect(wfRes.taxMinor).toBeNull(); // ungrounded 25 rejected, and (8.25) not read as money
+    expect(wfRes.totalMinor).toBe(5562);
+
+    // Also test stacked headers [ITEM, QTY, PRICE, TOTAL] followed by columns with consistent math -> HIGH confidence
+    const consistent4Col = `
+CORNER MARKET
+Date: 2026-10-01
+ITEM
+QTY
+PRICE
+TOTAL
+Milk
+Bread
+2
+1
+$3.00
+$4.00
+$6.00
+$4.00
+SUBTOTAL $10.00
+TAX (8.25%) $0.83
+TOTAL $10.83
+DEBIT CARD $10.83
+`;
+    const cleanRes = analyze(consistent4Col, { scanMode: 'auto' });
+    expect(cleanRes.items).toHaveLength(2);
+    expect(cleanRes.items[0]?.quantity).toBe(2);
+    expect(cleanRes.items[0]?.unitPriceMinor).toBe(300);
+    expect(cleanRes.items[0]?.totalMinor).toBe(600);
+    expect(cleanRes.subtotalMinor).toBe(1000);
+    expect(cleanRes.taxMinor).toBe(83);
+    expect(cleanRes.totalMinor).toBe(1083);
+    expect(cleanRes.suggestedCategoryName).toBe('Food');
+    expect(cleanRes.mathCheckPassed).toBe(true);
+    expect(cleanRes.confidence.level).toBe('high');
+  });
 });

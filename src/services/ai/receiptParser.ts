@@ -138,13 +138,166 @@ function isSafeBareIntegerToken(rawNum: string, fullLine: string): boolean {
   const num = Number(digits);
   if (!Number.isFinite(num) || num < 10 || num > 9_999_999) return false;
   if (
-    /\b(?:tin|abn|tel|phone|mobile|bir\s+atp|atp\s+no|ptu|accred|bks|serial|invoice\s*no|receipt\s*no|ref\s*no)\b/i.test(
+    /\b(?:tin|abn|tel|phone|mobile|bir\s+atp|atp\s+no|ptu|accred|bks|serial|invoice\s*no|receipt\s*no|ref\s*(?:no|#)|auth\s*(?:no|#)|card\s*#|tran\s*#|trans\s*#|store\s*#|reg\s+\d|order\s*#|acct|account|batch|trace|seq|check\s*#|zip)\b/i.test(
       fullLine
     )
   ) {
     return false;
   }
   return true;
+}
+
+function isCardOrReceiptMetaLine(line: string): boolean {
+  const t = line.trim();
+  if (!t) return false;
+  return (
+    /^(?:card\s*(?:#|no\.?|number)?|auth(?:orization)?\s*(?:#|no\.?|code)?|approval\s*(?:#|code)?|ref(?:erence)?\s*(?:#|no\.?)?|tran(?:s|saction)?\s*(?:#|no\.?)?|store\s*(?:#|no\.?)?|reg(?:ister)?\s*#?\s*\d+|terminal\s*(?:#|id)?|tid\b|mid\b|aid\b|tvr\b|tsi\b|batch\s*(?:#|no\.?)?|trace\s*(?:#|no\.?)?|seq\s*(?:#|no\.?)?|acct\s*(?:#|no\.?)?|account\s*(?:#|no\.?)?|entry\s*(?:mode|method)?|chip|swipe|contactless|thank\s+you|visit\s+us|please\s+come\s+again|customer\s+copy|merchant\s+copy|\*{3,})/i.test(
+      t
+    ) ||
+    /^\(?\d{3}\)?[\s\-]\d{3}[\s\-]\d{4}$/.test(t)
+  );
+}
+
+const SINGLE_TABLE_HEADER_TOKEN_RE =
+  /^(?:item|items|item\s+name|item\s+desc(?:ription)?|desc(?:ription)?|product|products|particulars|qty\.?|quantity|pcs\.?|unit|units|price|unit\s+price|unit\s+cost|rate|amount|amt\.?|ext\.?\s*price|line\s+total|total)$/i;
+
+const NON_TOTAL_TABLE_HEADER_TOKEN_RE =
+  /^(?:item|items|item\s+name|item\s+desc(?:ription)?|desc(?:ription)?|product|products|particulars|qty\.?|quantity|pcs\.?|unit|units|price|unit\s+price|unit\s+cost|rate)$/i;
+
+const INLINE_TABLE_HEADER_TOKEN_SRC =
+  '(?:item\\s+desc(?:ription)?|item\\s+name|unit\\s+price|unit\\s+cost|ext\\.?\\s*price|line\\s+total|description|particulars|quantity|products?|items?|desc|qty\\.?|pcs\\.?|units?|price|rate|amount|amt\\.?|total)';
+
+const INLINE_TABLE_HEADER_RE = new RegExp(
+  `^${INLINE_TABLE_HEADER_TOKEN_SRC}(?:[\\s|/:,]+${INLINE_TABLE_HEADER_TOKEN_SRC}){1,}$`,
+  'i'
+);
+
+const AMBIGUOUS_VALUE_HEADER_RE = /^(?:total|amount|amt\.?|ext\.?\s*price|line\s+total)$/i;
+
+const SUMMARY_BEFORE_TOTAL_RE =
+  /\b(?:sub\s*total|subtotal|tax|vat|gst|evat|discount|disc\.?|service\s+charge|savings?|vatable|vat\s+exempt|zero[-\s]?rated)\b/i;
+
+function isInlineTableHeaderLine(line: string): boolean {
+  const cleaned = line.trim().replace(/^[\s|:\-*]+|[\s|:\-*]+$/g, '');
+  if (!cleaned || extractMoneyValues(cleaned).length > 0) return false;
+  return INLINE_TABLE_HEADER_RE.test(cleaned);
+}
+
+function normalizeHeaderToken(line: string): string {
+  return line.trim().replace(/^[\s|:\-*]+|[\s|:\-*]+$/g, '');
+}
+
+/**
+ * Identifies table column headers such as `ITEM  QTY  PRICE  TOTAL` (single-line,
+ * stacked header block, OR column-major per-column headers where `TOTAL` sits
+ * directly above a column of item prices) so they are never mistaken for the
+ * receipt's final TOTAL summary line.
+ */
+function findTableHeaderLineIndices(lines: string[]): Set<number> {
+  const indices = new Set<number>();
+  let sawNonTotalColumnHeader = false;
+  let lastColumnBlockCount = 0;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i] ?? '';
+    const token = normalizeHeaderToken(line);
+    if (!token || extractMoneyValues(line).length > 0) continue;
+
+    if (isInlineTableHeaderLine(line)) {
+      indices.add(i);
+      sawNonTotalColumnHeader = true;
+      continue;
+    }
+
+    if (SINGLE_TABLE_HEADER_TOKEN_RE.test(token)) {
+      // Case 1: Stacked run of 2+ single-token headers containing at least one non-total header
+      let j = i;
+      let hasNonTotal = false;
+      while (j < lines.length) {
+        const nextToken = normalizeHeaderToken(lines[j] ?? '');
+        if (!nextToken || extractMoneyValues(lines[j] ?? '').length > 0) break;
+        if (!SINGLE_TABLE_HEADER_TOKEN_RE.test(nextToken)) break;
+        if (NON_TOTAL_TABLE_HEADER_TOKEN_RE.test(nextToken)) hasNonTotal = true;
+        j += 1;
+      }
+      if (j - i >= 2 && hasNonTotal) {
+        for (let k = i; k < j; k += 1) indices.add(k);
+        sawNonTotalColumnHeader = true;
+        i = j - 1;
+        continue;
+      }
+
+      // Case 2: Standalone non-total column header (e.g., `ITEM`, `QTY`, `PRICE`)
+      if (NON_TOTAL_TABLE_HEADER_TOKEN_RE.test(token)) {
+        indices.add(i);
+        sawNonTotalColumnHeader = true;
+        // Estimate how many rows sit under this column header
+        let rows = 0;
+        let p = i + 1;
+        while (p < lines.length && rows < 60) {
+          const pl = lines[p] ?? '';
+          const pt = normalizeHeaderToken(pl);
+          if (SINGLE_TABLE_HEADER_TOKEN_RE.test(pt) || isInlineTableHeaderLine(pl)) break;
+          if (/^(?:sub\s*total|subtotal|tax\b|vat\b|gst\b|debit\b|credit\b|cash\b|change\b)/i.test(pl)) {
+            break;
+          }
+          rows += 1;
+          p += 1;
+        }
+        if (rows >= 2) lastColumnBlockCount = rows;
+        continue;
+      }
+
+      // Case 3: Standalone `TOTAL` / `AMOUNT` acting as the final column header in
+      // column-major Apple Vision output (preceded by earlier ITEM/QTY/PRICE column,
+      // NOT preceded by SUBTOTAL/TAX/VAT, followed by >= 2 pure-money lines, AND a
+      // real summary section appears later in the receipt).
+      if (AMBIGUOUS_VALUE_HEADER_RE.test(token) && sawNonTotalColumnHeader) {
+        const prevLine = i > 0 ? (lines[i - 1] ?? '') : '';
+        const prevPrevLine = i > 1 ? (lines[i - 2] ?? '') : '';
+        const precededBySummary =
+          SUMMARY_BEFORE_TOTAL_RE.test(prevLine) || SUMMARY_BEFORE_TOTAL_RE.test(prevPrevLine);
+
+        if (!precededBySummary) {
+          let moneyRun = 0;
+          let k = i + 1;
+          while (k < lines.length) {
+            const cand = lines[k] ?? '';
+            if (isCurrencyOnlyLine(cand)) {
+              k += 1;
+              continue;
+            }
+            if (parsePureMoneyLine(cand) !== null) {
+              moneyRun += 1;
+              k += 1;
+            } else {
+              break;
+            }
+          }
+
+          let hasLaterSummary = false;
+          for (let s = k; s < lines.length; s += 1) {
+            const sl = (lines[s] ?? '').toLowerCase();
+            if (
+              /\b(?:sub\s*total|subtotal|tax\b|vat\b|gst\b|grand\s+total|debit\s+card|credit\s+card|eftpos|cash\s+tendered|change\b|amount\s+due|total\s+due)\b/.test(
+                sl
+              ) ||
+              /^total\b/.test(sl)
+            ) {
+              hasLaterSummary = true;
+              break;
+            }
+          }
+
+          if (moneyRun >= 2 && (hasLaterSummary || (lastColumnBlockCount >= 2 && moneyRun >= lastColumnBlockCount))) {
+            indices.add(i);
+          }
+        }
+      }
+    }
+  }
+
+  return indices;
 }
 
 function extractMoneyValues(
@@ -159,9 +312,11 @@ function extractMoneyValues(
     : /(?:₱|PHP|Php|\$|€|£|¥|\bP(?=\s*\d))?\s*(\d{1,3}(?:,\d{3})*(?:\.\d{2})|\d+\.\d{2})/g;
   let match: RegExpExecArray | null;
   while ((match = regex.exec(normalized)) !== null) {
-    // Skip percentages like "12.00%"
+    // Skip percentages like "12.00%" and parenthetical tax rates like "TAX (8.25)"
     const after = normalized.slice(match.index + match[0].length).trimStart();
+    const before = normalized.slice(0, match.index);
     if (after.startsWith('%')) continue;
+    if (/(?:tax|vat|gst|disc(?:ount)?)\s*\($/i.test(before) && after.startsWith(')')) continue;
     const rawNum = match[1] ?? match[2] ?? '';
     const val = toMinorUnits(rawNum);
     if (val !== null) results.push(val);
@@ -723,7 +878,7 @@ const CATEGORY_KEYWORDS: { categoryNames: string[]; patterns: RegExp[] }[] = [
   {
     categoryNames: ['Food', 'Dining', 'Groceries'],
     patterns: [
-      /\b(?:jollibee|mcdonald|kfc|chowking|mang\s+inasal|inasal|starbucks|coffee|cafe|bakery|bakeshop|restaurant|diner|ramen|pizza|burger|milk\s*tea|boba|zagu|supermarket|hypermarket|grocery|puregold|sm\s+markets|robinsons\s+supermarket|savemore|waltermart|landmark|allday|dali|osave|s&r|landers|alfamart|7-?eleven|ministop|uncle\s+john|manok|lechon|chon|chooks|baliwag|andok|sr\.?\s*pedro|silog|tapsi|pares|lugaw|kainan|karinderya|carinderia|eatery|grill|ihaw|bbq|kitchen|bistro|canteen|samgyup|goldilocks|red\s+ribbon|pan\s+de\s+manila|max'?s|shakey|greenwich|yellow\s+cab|bonchon|tokyo\s+tokyo|dunkin|krispy|donut|potato\s+corner|sisig|shawarma|woolworths|coles|aldi|walmart|costco|kroger|tesco|fairprice|cold\s+storage|fresh\s+market|sausage|noodle|energy\s+drink|bread|milk|chicken|beef)\b/i,
+      /\b(?:jollibee|mcdonald|kfc|chowking|mang\s+inasal|inasal|starbucks|coffee|cafe|bakery|bakeshop|restaurant|diner|ramen|pizza|burger|milk\s*tea|boba|zagu|super\s*market|hypermarket|grocery|grocer|puregold|sm\s+markets|robinsons\s+supermarket|savemore|waltermart|landmark|allday|dali|osave|s&r|landers|alfamart|7-?eleven|ministop|mini\s*mart|uncle\s+john|manok|lechon|chon|chooks|baliwag|andok|sr\.?\s*pedro|silog|tapsi|pares|lugaw|kainan|karinderya|carinderia|eatery|grill|ihaw|bbq|kitchen|bistro|canteen|samgyup|goldilocks|red\s+ribbon|pan\s+de\s+manila|max'?s|shakey|greenwich|yellow\s+cab|bonchon|tokyo\s+tokyo|dunkin|krispy|donut|potato\s+corner|sisig|shawarma|woolworths|coles|aldi|walmart|costco|kroger|tesco|fairprice|cold\s+storage|whole\s+foods|fresh\s+foods?|fresh\s+market|farmer'?s?\s+market|food\s+market|meat\s+market|public\s+market|market|sausage|noodle|energy\s+drink|bread|milk|chicken|beef|wine|prosecco|mayonnaise|crispbread|pepsi|soda|olipop|klondike|ice\s+cream|meat\s+sticks)\b/i,
     ],
   },
   {
@@ -861,12 +1016,24 @@ function isLikelyProductNameLine(line: string): boolean {
   if (trimmed.length < 2 || trimmed.length > 70) return false;
   if (isBoilerplateLine(trimmed) || SKIP_ITEM_LINE.test(trimmed)) return false;
   if (isQtyDetailLine(trimmed)) return false;
+  if (isCardOrReceiptMetaLine(trimmed)) return false;
+  if (isInlineTableHeaderLine(trimmed) || SINGLE_TABLE_HEADER_TOKEN_RE.test(normalizeHeaderToken(trimmed))) {
+    return false;
+  }
   if (/^(?:\d{1,5}[A-Z]?\s+|\b(?:unit|flr|floor|suite|lot|blk)\b)/i.test(trimmed)) return false;
   if (/\b(?:brgy\.?|barangay|street|st\.|ave\.?|avenue|blvd\.?|boulevard|highway|hwy|road|rd\.|pty\s+ltd|inc\.?|corp\.?)\b/i.test(trimmed)) {
     return false;
   }
   if (parsePureMoneyLine(trimmed) !== null) return false;
   return /[a-zA-Z]{2,}/.test(trimmed);
+}
+
+function parsePureIntQtyLine(line: string): number | null {
+  const t = line.trim();
+  if (!/^\d{1,3}$/.test(t)) return null;
+  const n = Number(t);
+  if (!Number.isFinite(n) || n <= 0 || n > 999) return null;
+  return n;
 }
 
 function isStandaloneBarcodeLine(line: string): boolean {
@@ -883,14 +1050,24 @@ function extractLineItems(
   lines: string[],
   categories: Category[],
   consumedLines: Set<number>,
-  summaryStartIdx: number | null = null
+  summaryStartIdx: number | null = null,
+  tableHeaderIndices: Set<number> = new Set()
 ): ReceiptLineItemDraft[] {
   const items: ReceiptLineItemDraft[] = [];
   const used = new Set<number>(consumedLines);
+  for (const hIdx of tableHeaderIndices) used.add(hIdx);
   const stopIdx = summaryStartIdx !== null ? summaryStartIdx : lines.length;
 
-  // Pass 0: Column-grouped grocery item blocks (Apple Vision & ML Kit frequently
-  // output N product names stacked vertically followed by N stacked prices).
+  const isSkippableTableColHeader = (idx: number): boolean => {
+    if (tableHeaderIndices.has(idx)) return true;
+    const tok = normalizeHeaderToken(lines[idx] ?? '');
+    return Boolean(tok && SINGLE_TABLE_HEADER_TOKEN_RE.test(tok));
+  };
+
+  // Pass 0A: 4-column / 3-column stacked supermarket tables (Apple Vision column-major order)
+  // Handles BOTH:
+  //   (a) Header above each column: [ITEM], N names, [QTY], N ints, [PRICE], N unitPrices, [TOTAL], N totals
+  //   (b) All headers at top: [ITEM/QTY/PRICE/TOTAL], N names, [N ints], [N unitPrices], N totals
   for (let i = 0; i < stopIdx; i += 1) {
     if (used.has(i)) continue;
     const nameBlock: { lineIdx: number; name: string }[] = [];
@@ -905,10 +1082,15 @@ function extractLineItems(
         j += 1;
         continue;
       }
-      if (SKIP_ITEM_LINE.test(rawLine) || isBoilerplateLine(rawLine) || isNegativeMoneyLine(rawLine)) {
+      if (
+        SKIP_ITEM_LINE.test(rawLine) ||
+        isBoilerplateLine(rawLine) ||
+        isCardOrReceiptMetaLine(rawLine) ||
+        isNegativeMoneyLine(rawLine)
+      ) {
         break;
       }
-      if (isQtyDetailLine(rawLine) || extractMoneyValues(rawLine).length > 0) {
+      if (isQtyDetailLine(rawLine) || extractMoneyValues(rawLine).length > 0 || parsePureIntQtyLine(rawLine) !== null) {
         break;
       }
       const cleanedCandidate = stripLeadingBarcode(rawLine);
@@ -920,63 +1102,145 @@ function extractLineItems(
       }
     }
 
-    if (nameBlock.length >= 2) {
-      const priceBlock: { lineIdx: number; price: number }[] = [];
-      let k = j;
-      let skippedFillers = 0;
-      while (k < stopIdx && priceBlock.length < nameBlock.length) {
-        if (used.has(k)) break;
-        const valLine = (lines[k] ?? '').trim();
+    if (nameBlock.length < 2) continue;
+
+    const count = nameBlock.length;
+    const extraUsed: number[] = [];
+    let cursor = j;
+
+    // Skip optional column headers / separators before next column
+    const skipColumnGap = () => {
+      let skipped = 0;
+      while (cursor < stopIdx && skipped < 4) {
+        const l = (lines[cursor] ?? '').trim();
         if (
-          priceBlock.length === 0 &&
-          skippedFillers < 3 &&
-          (!valLine || isCurrencyOnlyLine(valLine) || /^[\-*=_#.:/\\|\s]+$/.test(valLine))
+          !l ||
+          isCurrencyOnlyLine(l) ||
+          /^[\-*=_#.:/\\|\s]+$/.test(l) ||
+          isSkippableTableColHeader(cursor)
         ) {
-          skippedFillers += 1;
-          k += 1;
+          extraUsed.push(cursor);
+          cursor += 1;
+          skipped += 1;
           continue;
         }
-        if (isCurrencyOnlyLine(valLine)) {
-          k += 1;
-          continue;
-        }
-        const pure = parsePureMoneyLine(valLine);
-        if (pure !== null && pure > 0) {
-          priceBlock.push({ lineIdx: k, price: pure });
-          k += 1;
+        break;
+      }
+    };
+
+    const readIntColumn = (): number[] | null => {
+      const saved = cursor;
+      const savedExtra = extraUsed.length;
+      skipColumnGap();
+      const vals: number[] = [];
+      while (cursor < stopIdx && vals.length < count) {
+        const q = parsePureIntQtyLine(lines[cursor] ?? '');
+        if (q !== null) {
+          vals.push(q);
+          extraUsed.push(cursor);
+          cursor += 1;
         } else {
           break;
         }
       }
+      if (vals.length === count) return vals;
+      cursor = saved;
+      extraUsed.length = savedExtra;
+      return null;
+    };
 
-      if (priceBlock.length === nameBlock.length) {
-        for (let idx = 0; idx < nameBlock.length; idx += 1) {
+    const readMoneyColumn = (): number[] | null => {
+      const saved = cursor;
+      const savedExtra = extraUsed.length;
+      skipColumnGap();
+      const vals: number[] = [];
+      while (cursor < stopIdx && vals.length < count) {
+        const curLine = lines[cursor] ?? '';
+        if (isCurrencyOnlyLine(curLine)) {
+          extraUsed.push(cursor);
+          cursor += 1;
+          continue;
+        }
+        const pure = parsePureMoneyLine(curLine);
+        if (pure !== null && pure > 0) {
+          vals.push(pure);
+          extraUsed.push(cursor);
+          cursor += 1;
+        } else {
+          break;
+        }
+      }
+      if (vals.length === count) return vals;
+      cursor = saved;
+      extraUsed.length = savedExtra;
+      return null;
+    };
+
+    const qtyCol = readIntColumn();
+    const firstPriceCol = readMoneyColumn();
+    if (firstPriceCol) {
+      const secondPriceCol = readMoneyColumn();
+      const unitPrices = secondPriceCol ? firstPriceCol : firstPriceCol;
+      const lineTotals = secondPriceCol ?? firstPriceCol;
+
+      // Only accept if we either had a qty column, a second price column, OR plain 2-col stacked
+      if (qtyCol || secondPriceCol) {
+        for (let idx = 0; idx < count; idx += 1) {
           const nb = nameBlock[idx]!;
-          const pb = priceBlock[idx]!;
+          const qty = qtyCol ? (qtyCol[idx] ?? 1) : 1;
+          const totalMinor = lineTotals[idx]!;
+          const unitPriceMinor = secondPriceCol
+            ? unitPrices[idx]!
+            : qty > 1
+              ? Math.round(totalMinor / qty)
+              : totalMinor;
           const cat = matchCategory(nb.name, 'expense', categories);
           items.push({
             name: nb.name.slice(0, 80),
-            quantity: 1,
-            unitPriceMinor: pb.price,
-            totalMinor: pb.price,
+            quantity: qty,
+            unitPriceMinor,
+            totalMinor,
             suggestedCategory: cat?.name ?? null,
             categoryId: cat?.id ?? null,
           });
           used.add(nb.lineIdx);
-          used.add(pb.lineIdx);
         }
+        for (const eIdx of extraUsed) used.add(eIdx);
         for (const bIdx of barcodeSkipIndices) {
           if (bIdx < j) used.add(bIdx);
         }
-        i = k - 1;
+        i = cursor - 1;
+        continue;
       }
+
+      // 2-column stacked fallback: N product names followed by N prices
+      for (let idx = 0; idx < count; idx += 1) {
+        const nb = nameBlock[idx]!;
+        const price = firstPriceCol[idx]!;
+        const cat = matchCategory(nb.name, 'expense', categories);
+        items.push({
+          name: nb.name.slice(0, 80),
+          quantity: 1,
+          unitPriceMinor: price,
+          totalMinor: price,
+          suggestedCategory: cat?.name ?? null,
+          categoryId: cat?.id ?? null,
+        });
+        used.add(nb.lineIdx);
+      }
+      for (const eIdx of extraUsed) used.add(eIdx);
+      for (const bIdx of barcodeSkipIndices) {
+        if (bIdx < j) used.add(bIdx);
+      }
+      i = cursor - 1;
+      continue;
     }
   }
 
   for (let i = 0; i < stopIdx; i += 1) {
     if (used.has(i)) continue;
     const rawLine = lines[i] ?? '';
-    if (!rawLine || isStandaloneBarcodeLine(rawLine)) {
+    if (!rawLine || isStandaloneBarcodeLine(rawLine) || isCardOrReceiptMetaLine(rawLine)) {
       used.add(i);
       continue;
     }
@@ -1031,6 +1295,44 @@ function extractLineItems(
 
     const amounts = extractMoneyValues(line);
     if (amounts.length > 0) {
+      // Pattern A0: Inline 4-column table row: "Pepsi  2  $2.49  $4.98" or "Good Warrior Meat Sticks 1 $6.99 $6.99"
+      const fourCol =
+        /^(.+?)\s+(\d+(?:\.\d+)?)\s+(?:₱|PHP|Php|\$|€|£|¥|P)?\s*(\d{1,3}(?:,\d{3})*\.\d{2})\s+(?:₱|PHP|Php|\$|€|£|¥|P)?\s*(\d{1,3}(?:,\d{3})*\.\d{2})\s*[A-Z*#]?\s*$/.exec(
+          line
+        );
+      if (fourCol) {
+        const name = stripLeadingBarcode((fourCol[1] ?? '').trim().replace(/\.+$/, ''));
+        const qty = Number(fourCol[2]);
+        const unitPriceMinor = toMinorUnits(fourCol[3] ?? '');
+        const totalMinor = toMinorUnits(fourCol[4] ?? '');
+        if (
+          name.length >= 2 &&
+          !isPlaceholderOrFormHeaderItem(name) &&
+          /[a-zA-Z]/.test(name) &&
+          Number.isFinite(qty) &&
+          qty > 0 &&
+          qty <= 999 &&
+          unitPriceMinor !== null &&
+          unitPriceMinor > 0 &&
+          totalMinor !== null &&
+          totalMinor > 0 &&
+          Math.abs(Math.round(qty * unitPriceMinor) - totalMinor) <=
+            Math.max(5, Math.round(totalMinor * 0.05))
+        ) {
+          const cat = matchCategory(name, 'expense', categories);
+          items.push({
+            name: name.slice(0, 80),
+            quantity: qty,
+            unitPriceMinor,
+            totalMinor,
+            suggestedCategory: cat?.name ?? null,
+            categoryId: cat?.id ?? null,
+          });
+          used.add(i);
+          continue;
+        }
+      }
+
       // Pattern A: "2 x Coffee Latte 150.00" or "2x Burger 120.00 240.00"
       const qtyPrefix =
         /^(\d+(?:\.\d+)?)\s*[xX@]\s+(.+?)\s+(?:₱|PHP|Php|\$|€|£|¥)?\s*(\d{1,3}(?:,\d{3})*\.\d{2})(?:\s+(?:₱|PHP|Php|\$|€|£|¥)?\s*(\d{1,3}(?:,\d{3})*\.\d{2}))?\s*[A-Z*#]?\s*$/.exec(
@@ -1120,6 +1422,44 @@ function extractLineItems(
         }
       }
       continue;
+    }
+
+    // Pattern C1: Interleaved 4-line row: name, pure int qty, unit price, line total
+    if (
+      i + 3 < stopIdx &&
+      !used.has(i + 1) &&
+      !used.has(i + 2) &&
+      !used.has(i + 3) &&
+      isLikelyProductNameLine(line) &&
+      !isPlaceholderOrFormHeaderItem(line)
+    ) {
+      const q = parsePureIntQtyLine(lines[i + 1] ?? '');
+      const unitP = parsePureMoneyLine(lines[i + 2] ?? '');
+      const totP = parsePureMoneyLine(lines[i + 3] ?? '');
+      if (
+        q !== null &&
+        unitP !== null &&
+        unitP > 0 &&
+        totP !== null &&
+        totP > 0 &&
+        Math.abs(Math.round(q * unitP) - totP) <= Math.max(5, Math.round(totP * 0.05))
+      ) {
+        const cat = matchCategory(line, 'expense', categories);
+        items.push({
+          name: line.slice(0, 80),
+          quantity: q,
+          unitPriceMinor: unitP,
+          totalMinor: totP,
+          suggestedCategory: cat?.name ?? null,
+          categoryId: cat?.id ?? null,
+        });
+        used.add(i);
+        used.add(i + 1);
+        used.add(i + 2);
+        used.add(i + 3);
+        i += 3;
+        continue;
+      }
     }
 
     // Pattern C: Split-line item name on line i + optional barcode line + pure price line
@@ -1221,6 +1561,7 @@ export interface ParsedReceiptFields {
   totalSource: TotalResolutionSource;
   tenderedMinor: number | null;
   changeMinor: number | null;
+  cardPaidMinor: number | null;
   paymentMethod: string | null;
   items: ReceiptLineItemDraft[];
   competingTotalsMinor: number[];
@@ -1329,6 +1670,7 @@ export function parseReceiptTextDeterministic(
   };
 
   // Track lines already paired by column-block or adjacent lookahead/lookbehind
+  const tableHeaderLineIndices = findTableHeaderLineIndices(lines);
   const consumedLabelLines = new Set<number>();
   const consumedAmountLines = new Set<number>();
   const nonTotalSummaryLines = new Set<number>();
@@ -1379,12 +1721,13 @@ export function parseReceiptTextDeterministic(
 
   // Pass 1: Column-grouped OCR blocks (Apple Vision & ML Kit frequently output
   // stacked label lines [SUBTOTAL, VAT, TOTAL, CASH, CHANGE] optionally followed
-  // by separator lines [------] and stacked amounts [245.54, 29.46, 275.00, 500.00, 225.00]).
+  // by separator or card metadata lines and stacked amounts [245.54, 29.46, 275.00, 500.00, 225.00]).
   for (let i = 0; i < lines.length; i += 1) {
-    if (consumedLabelLines.has(i)) continue;
+    if (consumedLabelLines.has(i) || tableHeaderLineIndices.has(i)) continue;
     const labelBlock: { lineIdx: number; kind: SummaryFieldKind }[] = [];
     let j = i;
     while (j < lines.length) {
+      if (tableHeaderLineIndices.has(j)) break;
       const candidateLine = lines[j] ?? '';
       const hasInlineMoney =
         extractMoneyValues(candidateLine, { allowBareIntegerCurrency: true }).length > 0;
@@ -1403,7 +1746,11 @@ export function parseReceiptTextDeterministic(
       let skippedFillers = 0;
       while (k < lines.length && valueBlock.length < labelBlock.length) {
         const valLine = lines[k] ?? '';
-        if (valueBlock.length === 0 && skippedFillers < 3 && isSkippableFillerLine(valLine)) {
+        if (
+          valueBlock.length === 0 &&
+          skippedFillers < 6 &&
+          (isSkippableFillerLine(valLine) || isCardOrReceiptMetaLine(valLine))
+        ) {
           skippedFillers += 1;
           k += 1;
           continue;
@@ -1440,8 +1787,11 @@ export function parseReceiptTextDeterministic(
   }
 
   // Pass 2: Standard inline lines + adjacent split-line lookahead (skipping up to 3 short filler lines)
+  const unpairedSummaryLabels: { lineIdx: number; kind: SummaryFieldKind }[] = [];
   for (let i = 0; i < lines.length; i += 1) {
-    if (consumedLabelLines.has(i) || consumedAmountLines.has(i)) continue;
+    if (consumedLabelLines.has(i) || consumedAmountLines.has(i) || tableHeaderLineIndices.has(i)) {
+      continue;
+    }
     const line = lines[i] ?? '';
     const lower = line.toLowerCase();
     const kind = classifySummaryLabel(lower);
@@ -1504,7 +1854,37 @@ export function parseReceiptTextDeterministic(
       }
     }
 
+    if (val === null) {
+      unpairedSummaryLabels.push({ lineIdx: i, kind });
+    }
     applySummaryValue(kind, val, i);
+  }
+
+  // Pass 2.5: Recover scrambled summary footers where labels [SUBTOTAL, TAX, TOTAL, DEBIT CARD]
+  // are separated from trailing pure-money values by card/auth/ref/footer lines.
+  if (unpairedSummaryLabels.length >= 2) {
+    const startSearchIdx = unpairedSummaryLabels[unpairedSummaryLabels.length - 1]!.lineIdx + 1;
+    const trailingValues: { lineIdx: number; val: number }[] = [];
+    for (let t = startSearchIdx; t < lines.length; t += 1) {
+      if (consumedAmountLines.has(t) || tableHeaderLineIndices.has(t)) continue;
+      const cand = lines[t] ?? '';
+      if (isCardOrReceiptMetaLine(cand) || isSkippableFillerLine(cand)) continue;
+      const pure = parsePureMoneyLine(cand);
+      if (pure !== null && pure > 0) {
+        trailingValues.push({ lineIdx: t, val: pure });
+      }
+    }
+    if (trailingValues.length === unpairedSummaryLabels.length) {
+      for (let idx = 0; idx < unpairedSummaryLabels.length; idx += 1) {
+        const lbl = unpairedSummaryLabels[idx]!;
+        const amt = trailingValues[idx]!;
+        applySummaryValue(lbl.kind, amt.val, lbl.lineIdx);
+        consumedAmountLines.add(amt.lineIdx);
+        if (isNonTotalKind(lbl.kind)) {
+          nonTotalSummaryLines.add(amt.lineIdx);
+        }
+      }
+    }
   }
 
   // Extract itemized lines BEFORE final total resolution so item sums can corroborate or compute totals!
@@ -1524,7 +1904,13 @@ export function parseReceiptTextDeterministic(
     firstSummaryLineIdx !== null && firstSummaryLineIdx >= Math.min(2, lines.length - 1)
       ? firstSummaryLineIdx
       : null;
-  const items = extractLineItems(lines, categories, consumedSummaryLines, footerBoundaryIdx);
+  const items = extractLineItems(
+    lines,
+    categories,
+    consumedSummaryLines,
+    footerBoundaryIdx,
+    tableHeaderLineIndices
+  );
   const itemSum = items.reduce((s, item) => s + item.totalMinor, 0);
   const disc = discountMinor ?? 0;
   const svc = serviceChargeMinor ?? 0;
@@ -1572,7 +1958,7 @@ export function parseReceiptTextDeterministic(
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i] ?? '';
     if (
-      /\b(?:tin|abn|tel|phone|mobile|min|ptu|sn|s\/n|serial|or\s*#|si\s*#|ref(?:erence)?\s*(?:no|#)|receipt\s*no|invoice\s*no|date|time|bir|permit|accred)\b/i.test(
+      /\b(?:tin|abn|tel|phone|mobile|min|ptu|sn|s\/n|serial|or\s*#|si\s*#|ref(?:erence)?\s*(?:no|#)|auth\s*(?:no|#)|card\s*#|tran\s*#|store\s*#|receipt\s*no|invoice\s*no|date|time|bir|permit|accred)\b/i.test(
         line
       )
     ) {
@@ -1627,6 +2013,15 @@ export function parseReceiptTextDeterministic(
     if (vatReconstructedMinor !== null && Math.abs(cand.value - vatReconstructedMinor) <= 5) {
       score += 15;
     }
+    // Strongly penalize stray low candidates that are far below the printed subtotal without a large discount
+    if (
+      subtotalMinor !== null &&
+      subtotalMinor > 0 &&
+      cand.value < Math.round(subtotalMinor * 0.5) &&
+      (discountMinor ?? 0) < Math.round(subtotalMinor * 0.4)
+    ) {
+      score -= 60;
+    }
     // Slight preference for lower-on-receipt totals when priorities tie
     score += cand.lineIdx * 0.1;
     return score;
@@ -1658,6 +2053,29 @@ export function parseReceiptTextDeterministic(
     } else if (cardPaidMinor !== null && Math.abs(totalMinor - cardPaidMinor) <= 5) {
       totalSource = 'labeled_verified';
       totalCalculationSummary = 'Verified against Card / E-Wallet payment';
+    }
+  }
+
+  // Guard against stray low total (e.g., an item price) when subtotal/card payment clearly exceeds it
+  if (
+    totalMinor !== null &&
+    subtotalMinor !== null &&
+    subtotalMinor > 0 &&
+    totalMinor < Math.round(subtotalMinor * 0.5) &&
+    (discountMinor ?? 0) < Math.round(subtotalMinor * 0.4)
+  ) {
+    const recovered =
+      cardPaidMinor !== null && cardPaidMinor >= subtotalMinor - 5
+        ? cardPaidMinor
+        : vatInclusiveHint
+          ? (expectedSubtotalIncl ?? subtotalMinor)
+          : (expectedSubtotalExcl ?? subtotalMinor);
+    if (recovered > 0) {
+      warnings.push(
+        `Replaced implausibly low total (${(totalMinor / 100).toFixed(2)}) with subtotal/payment total (${(recovered / 100).toFixed(2)}). Please verify.`
+      );
+      totalMinor = recovered;
+      totalSource = cardPaidMinor === recovered ? 'card_paid' : 'subtotal_calc';
     }
   }
 
@@ -1782,10 +2200,18 @@ export function parseReceiptTextDeterministic(
     const expectedExcl = subtotalMinor - disc + svc + tax;
     if (Math.abs(expectedIncl - totalMinor) <= 5 || Math.abs(expectedExcl - totalMinor) <= 5) {
       mathCheckPassed = true;
-    } else if (disc === 0 && svc === 0 && tax === 0 && subtotalMinor !== totalMinor) {
+    } else {
       mathCheckPassed = false;
-      warnings.push('Subtotal differs from the printed final total. Please double-check the amount.');
+      warnings.push(
+        `Subtotal (${(subtotalMinor / 100).toFixed(2)}) plus tax/charges does not match the printed final total (${(totalMinor / 100).toFixed(2)}). Please verify.`
+      );
     }
+  }
+  if (cardPaidMinor !== null && totalMinor !== null && Math.abs(cardPaidMinor - totalMinor) > 5) {
+    mathCheckPassed = false;
+    warnings.push(
+      `Card payment amount (${(cardPaidMinor / 100).toFixed(2)}) does not match the detected total (${(totalMinor / 100).toFixed(2)}). Please verify.`
+    );
   }
 
   // Flag missing & ambiguous fields
@@ -1823,6 +2249,7 @@ export function parseReceiptTextDeterministic(
     totalSource,
     tenderedMinor,
     changeMinor,
+    cardPaidMinor,
     paymentMethod,
     items,
     competingTotalsMinor: distinctTopTotals,
@@ -1904,7 +2331,7 @@ export function validateAndReconcileExtraction(params: ReconcileParams): Receipt
       }
       if (
         !isBirPermitFooterLine(l) &&
-        !/\b(?:tin|abn|tel|phone|mobile|date|time|serial|invoice\s*no|receipt\s*no|ref\s*no|bks)\b/i.test(
+        !/\b(?:tin|abn|tel|phone|mobile|date|time|serial|invoice\s*no|receipt\s*no|ref\s*(?:no|#)|auth\s*(?:no|#)|card\s*#|tran\s*#|store\s*#|bks)\b/i.test(
           l
         )
       ) {
@@ -1966,9 +2393,32 @@ export function validateAndReconcileExtraction(params: ReconcileParams): Receipt
       currencyRecognized = true;
     }
     if (aiOutput.payment_method && !paymentMethod) paymentMethod = aiOutput.payment_method;
-    if (aiOutput.subtotal_minor !== null && subtotalMinor === null) subtotalMinor = aiOutput.subtotal_minor;
-    if (aiOutput.discount_minor !== null && discountMinor === null) discountMinor = aiOutput.discount_minor;
-    if (aiOutput.tax_minor !== null && taxMinor === null) taxMinor = aiOutput.tax_minor;
+
+    const groundAiMoney = (raw: number | null): number | null => {
+      if (raw === null || raw <= 0) return null;
+      if (matchesPool(raw)) return raw;
+      if (matchesPool(raw * 100)) return raw * 100;
+      return null;
+    };
+
+    if (aiOutput.subtotal_minor !== null && subtotalMinor === null) {
+      const groundedSub = groundAiMoney(aiOutput.subtotal_minor);
+      if (groundedSub !== null && (totalMinor === null || groundedSub <= totalMinor * 1.5)) {
+        subtotalMinor = groundedSub;
+      }
+    }
+    if (aiOutput.discount_minor !== null && discountMinor === null) {
+      const groundedDisc = groundAiMoney(aiOutput.discount_minor);
+      if (groundedDisc !== null && (totalMinor === null || groundedDisc <= totalMinor * 2)) {
+        discountMinor = groundedDisc;
+      }
+    }
+    if (aiOutput.tax_minor !== null && taxMinor === null) {
+      const groundedTax = groundAiMoney(aiOutput.tax_minor);
+      if (groundedTax !== null && (totalMinor === null || groundedTax <= totalMinor * 0.5)) {
+        taxMinor = groundedTax;
+      }
+    }
     if (aiOutput.notes) notes = aiOutput.notes;
 
     // Grounding & 100× scale repair for local LLM totals
@@ -2080,6 +2530,24 @@ export function validateAndReconcileExtraction(params: ReconcileParams): Receipt
     documentType = 'income_receipt';
   }
 
+  // Recompute mathematical consistency AFTER all AI reconciliation updates
+  let finalMathCheckPassed = det.mathCheckPassed;
+  if (totalMinor !== null) {
+    const finalDisc = discountMinor ?? 0;
+    const finalSvc = serviceChargeMinor ?? 0;
+    const finalTax = taxMinor ?? 0;
+    if (subtotalMinor !== null) {
+      const expIncl = subtotalMinor - finalDisc + finalSvc;
+      const expExcl = subtotalMinor - finalDisc + finalSvc + finalTax;
+      if (Math.abs(expIncl - totalMinor) > 5 && Math.abs(expExcl - totalMinor) > 5) {
+        finalMathCheckPassed = false;
+      }
+    }
+    if (det.cardPaidMinor !== null && Math.abs(det.cardPaidMinor - totalMinor) > 5) {
+      finalMathCheckPassed = false;
+    }
+  }
+
   // Deduplicate warnings
   const uniqueWarnings = Array.from(new Set(warnings));
 
@@ -2118,7 +2586,7 @@ export function validateAndReconcileExtraction(params: ReconcileParams): Receipt
     currencyMismatch,
     transactionTypeUncertain,
     scanMode,
-    mathCheckPassed: det.mathCheckPassed,
+    mathCheckPassed: finalMathCheckPassed,
     warnings: uniqueWarnings,
     duplicates,
     autoSaveEnabled,
@@ -2163,7 +2631,7 @@ export function validateAndReconcileExtraction(params: ReconcileParams): Receipt
     notes,
     missingFields: Array.from(missingFields),
     warnings: uniqueWarnings,
-    mathCheckPassed: det.mathCheckPassed,
+    mathCheckPassed: finalMathCheckPassed,
     competingTotalsMinor: det.competingTotalsMinor,
     detectedAmountsMinor: Array.from(candidateAmountsSet).sort((a, b) => b - a).slice(0, 8),
     calculatedItemsTotalMinor: det.calculatedItemsTotalMinor,

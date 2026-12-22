@@ -47,12 +47,28 @@ export function assessReceiptConfidence(input: ConfidenceInput): ConfidenceAsses
     input.mathCheckPassed === true ? 10 : input.mathCheckPassed === null ? 7 : 0;
   const duplicatePenalty = input.duplicates.hasPotentialDuplicate ? -15 : 0;
 
+  const hasDiscrepancyWarning = input.warnings.some((w) =>
+    /unverified total|does not match|differs from|estimated from detected|could not identify|card payment amount|subtotal.*does not match|implausibly low/i.test(
+      w
+    )
+  );
   const rawScore =
     ocrQuality + merchant + amount + date + transactionType + currency + mathConsistency + duplicatePenalty;
-  const score = Math.max(0, Math.min(100, Math.round(rawScore)));
+  const uncappedScore = Math.max(0, Math.min(100, Math.round(rawScore)));
+  const score =
+    input.mathCheckPassed === false || hasDiscrepancyWarning
+      ? Math.min(uncappedScore, 72)
+      : uncappedScore;
 
   let level: AiConfidenceLevel = 'low';
-  if (score >= 82 && input.totalMinor !== null && input.totalMinor > 0 && !input.duplicates.hasPotentialDuplicate) {
+  if (
+    score >= 82 &&
+    input.totalMinor !== null &&
+    input.totalMinor > 0 &&
+    !input.duplicates.hasPotentialDuplicate &&
+    input.mathCheckPassed !== false &&
+    !hasDiscrepancyWarning
+  ) {
     level = 'high';
   } else if (score >= 55 && input.totalMinor !== null && input.totalMinor > 0) {
     level = 'medium';
