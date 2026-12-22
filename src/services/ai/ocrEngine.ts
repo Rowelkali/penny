@@ -118,7 +118,10 @@ export function evaluateOcrQuality(lines: string[]): { score: number; warnings: 
   const cleanliness = totalChars > 0 ? cleanChars / totalChars : 0;
 
   const hasAmountToken = /(?:₱|php|total|amount|due|paid|\d{1,3}(?:,\d{3})*\.\d{2})/i.test(joined);
-  const hasDateToken = /\d{1,4}[\/\-]\d{1,2}[\/\-]\d{1,4}|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d{1,2}/i.test(joined);
+  const hasDateToken =
+    /\d{1,4}\s*[\/\-]\s*\d{1,2}\s*[\/\-]\s*\d{1,4}|\d{1,2}\s*[\/\-]\s*\d{1,2}\s+(?:20\s*\d{2}|\d{4})|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d{1,2}/i.test(
+      joined
+    );
 
   if (cleanliness < 0.72) {
     warnings.push('Text recognition contains unusual symbols — the receipt may be blurry or crumpled.');

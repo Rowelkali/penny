@@ -146,11 +146,104 @@ function tryParseJsonSoft(candidate: string): { ok: true; value: unknown } | { o
   }
 }
 
+const PLACEHOLDER_OR_HEADER_ITEM_RE =
+  /^(?:item\s+description|nature\s+of\s+service|description|particulars|registered\s+name|business\s+name|business\s+address|sold\s+to|customer\s+name|client\s+name|buyer|quantity|qty|unit\s+price|unit\s+cost|amount|price|total|sub\s*total|subtotal|vat|less\s*:?\s*vat|add\s*:?\s*vat|discount|withholding\s+tax|cash\s+invoice|charge\s+invoice|sales\s+invoice|official\s+receipt|signature|cashier|authorized\s+person|tin|bir\s+atp|printing\s+press|accreditation|date\s+issued|solo\s+parent|sc\/pwd|example\s+product|product\s+name|item\s+name|sample\s+item|n\/a|none|null|unknown)$/i;
+
+const FUZZY_FORM_NAME_LABEL_RE =
+  /\b(?:reg\w*|rev\w*|cust\w*|bus\w*|comp\w*|buy\w*)\s+name\b/i;
+
+const FUZZY_ED_NAME_LABEL_RE = /^[a-z]{5,12}ed\s+name$/i;
+
+const FORM_HEADER_FRAGMENT_RE =
+  /\b(?:item\s+description|nature\s+of\s+service|registered\s+name|business\s+address|sold\s+to|unit\s+price|date\s+of\s+accreditation|bir\s+atp|printing\s+press|solo\s+parent\s+id|authorized\s+person)\b/i;
+
+/**
+ * Returns true when an extracted line-item name is blank, has fewer than 2 letters,
+ * or matches a pre-printed form column header / BIR boilerplate / LLM placeholder.
+ */
+export function isPlaceholderOrFormHeaderItem(name: string): boolean {
+  const cleaned = name
+    .replace(/[\s:;,.\-_/\\|()]+/g, ' ')
+    .trim();
+  if (!cleaned) return true;
+  const letterCount = (cleaned.match(/[a-zA-Z]/g) ?? []).length;
+  if (letterCount < 2) return true;
+  if (PLACEHOLDER_OR_HEADER_ITEM_RE.test(cleaned)) return true;
+  if (FUZZY_FORM_NAME_LABEL_RE.test(cleaned)) return true;
+  if (FUZZY_ED_NAME_LABEL_RE.test(cleaned)) return true;
+  if (FORM_HEADER_FRAGMENT_RE.test(cleaned)) return true;
+  return false;
+}
+
+/**
+ * Removes placeholder/form-header items, non-positive items, and small-LLM
+ * repetition loops (e.g. "Item Description ₱250.00" repeated 6+ times).
+ */
+export function stripRepetitionLoopItems<
+  T extends { name: string; total_minor?: number; totalMinor?: number }
+>(items: T[], referenceTotalMinor?: number | null): T[] {
+  const filtered = items.filter((item) => {
+    const price = item.total_minor ?? item.totalMinor ?? 0;
+    if (!Number.isFinite(price) || price <= 0) return false;
+    if (isPlaceholderOrFormHeaderItem(item.name)) return false;
+    return true;
+  });
+
+  if (filtered.length < 3) return filtered;
+
+  const keyFor = (item: T) => {
+    const price = item.total_minor ?? item.totalMinor ?? 0;
+    return `${item.name.toLowerCase().replace(/\s+/g, ' ').trim()}::${price}`;
+  };
+
+  const counts = new Map<string, number>();
+  const maxRun = new Map<string, number>();
+  let prevKey = '';
+  let currentRun = 0;
+  let totalSum = 0;
+
+  for (const item of filtered) {
+    const key = keyFor(item);
+    const price = item.total_minor ?? item.totalMinor ?? 0;
+    totalSum += price;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+    if (key === prevKey) {
+      currentRun += 1;
+    } else {
+      prevKey = key;
+      currentRun = 1;
+    }
+    if (currentRun > (maxRun.get(key) ?? 0)) {
+      maxRun.set(key, currentRun);
+    }
+  }
+
+  const exceedsTotal =
+    typeof referenceTotalMinor === 'number' &&
+    referenceTotalMinor > 0 &&
+    totalSum > referenceTotalMinor * 1.35;
+
+  const loopedKeys = new Set<string>();
+  for (const [key, count] of counts.entries()) {
+    if ((maxRun.get(key) ?? 0) >= 3 || (count >= 3 && exceedsTotal)) {
+      loopedKeys.add(key);
+    }
+  }
+
+  if (loopedKeys.size === 0) return filtered;
+  return filtered.filter((item) => !loopedKeys.has(keyFor(item)));
+}
+
 function normalizeAiPayload(parsed: unknown): unknown {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return parsed;
   const obj = parsed as Record<string, unknown>;
 
-  const normalizedItems = Array.isArray(obj.items)
+  const coercedTotalMinor = coerceMoneyFieldToMinor(
+    obj.total ?? obj.grand_total ?? obj.total_due ?? obj.amount_due,
+    obj.total_minor
+  );
+
+  const rawNormalizedItems = Array.isArray(obj.items)
     ? obj.items
         .filter((it): it is Record<string, unknown> => Boolean(it && typeof it === 'object'))
         .map((it) => {
@@ -169,8 +262,16 @@ function normalizeAiPayload(parsed: unknown): unknown {
               typeof it.suggested_category === 'string' ? it.suggested_category : null,
           };
         })
-        .filter((it) => it.name.trim().length > 0 && typeof it.total_minor === 'number')
+        .filter(
+          (it): it is typeof it & { total_minor: number } =>
+            it.name.trim().length > 0 && typeof it.total_minor === 'number'
+        )
     : [];
+
+  const normalizedItems = stripRepetitionLoopItems(
+    rawNormalizedItems,
+    typeof coercedTotalMinor === 'number' ? coercedTotalMinor : null
+  );
 
   return {
     document_type: obj.document_type ?? 'unknown',
@@ -185,10 +286,7 @@ function normalizeAiPayload(parsed: unknown): unknown {
     subtotal_minor: coerceMoneyFieldToMinor(obj.subtotal, obj.subtotal_minor),
     discount_minor: coerceMoneyFieldToMinor(obj.discount, obj.discount_minor),
     tax_minor: coerceMoneyFieldToMinor(obj.tax ?? obj.vat ?? obj.gst, obj.tax_minor),
-    total_minor: coerceMoneyFieldToMinor(
-      obj.total ?? obj.grand_total ?? obj.total_due ?? obj.amount_due,
-      obj.total_minor
-    ),
+    total_minor: coercedTotalMinor,
     payment_method:
       typeof obj.payment_method === 'string' && obj.payment_method.trim()
         ? obj.payment_method

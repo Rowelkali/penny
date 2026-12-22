@@ -16,6 +16,7 @@ import type {
 import { isValidDateString } from '@/utils/dates';
 import { assessReceiptConfidence } from './confidenceEngine';
 import { detectDuplicateReceipt } from './duplicateDetection';
+import { isPlaceholderOrFormHeaderItem, stripRepetitionLoopItems } from './receiptSchemas';
 
 const SUPPORTED_CURRENCY_CODES = new Set(SUPPORTED_CURRENCIES.map((c) => c.code.toUpperCase()));
 
@@ -131,7 +132,25 @@ function toMinorUnits(raw: string): number | null {
   return Number.isSafeInteger(minor) ? minor : null;
 }
 
-function extractMoneyValues(line: string, opts: { allowBareIntegerCurrency?: boolean } = {}): number[] {
+function isSafeBareIntegerToken(rawNum: string, fullLine: string): boolean {
+  const digits = rawNum.replace(/,/g, '');
+  if (!digits || /^0\d/.test(digits)) return false;
+  const num = Number(digits);
+  if (!Number.isFinite(num) || num < 10 || num > 9_999_999) return false;
+  if (
+    /\b(?:tin|abn|tel|phone|mobile|bir\s+atp|atp\s+no|ptu|accred|bks|serial|invoice\s*no|receipt\s*no|ref\s*no)\b/i.test(
+      fullLine
+    )
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function extractMoneyValues(
+  line: string,
+  opts: { allowBareIntegerCurrency?: boolean; allowBareInteger?: boolean } = {}
+): number[] {
   const results: number[] = [];
   // Normalize OCR spaces around decimal dots ("350 . 00" -> "350.00")
   const normalized = line.replace(/(\d)\s*\.\s*(\d{2})(?!\d)/g, '$1.$2');
@@ -147,6 +166,21 @@ function extractMoneyValues(line: string, opts: { allowBareIntegerCurrency?: boo
     const val = toMinorUnits(rawNum);
     if (val !== null) results.push(val);
   }
+  if (opts.allowBareInteger && results.length === 0) {
+    const bareRe = /(?<![\d.,/\-])(\d{1,3}(?:,\d{3})+|\d{2,7})(?![\d.,/\-%])/g;
+    const looksLikeDateLine = /\bdate\b|[\/\-]/i.test(normalized);
+    let bareMatch: RegExpExecArray | null;
+    while ((bareMatch = bareRe.exec(normalized)) !== null) {
+      const rawNum = bareMatch[1] ?? '';
+      const after = normalized.slice(bareMatch.index + bareMatch[0].length).trimStart();
+      if (/^(?:%|x\b|bks\b)/i.test(after)) continue;
+      if (!isSafeBareIntegerToken(rawNum, normalized)) continue;
+      const numericInt = Number(rawNum.replace(/,/g, ''));
+      if (looksLikeDateLine && numericInt >= 1990 && numericInt <= 2099) continue;
+      const val = toMinorUnits(rawNum);
+      if (val !== null) results.push(val);
+    }
+  }
   return results;
 }
 
@@ -154,7 +188,7 @@ function extractMoneyValues(line: string, opts: { allowBareIntegerCurrency?: boo
  * Returns the minor-unit amount if the entire line is purely a monetary value
  * (with optional leading currency symbol, minus sign, or trailing VAT marker like 'V'/'T').
  */
-function parsePureMoneyLine(line: string): number | null {
+function parsePureMoneyLine(line: string, opts?: { allowBareInteger?: boolean }): number | null {
   const normalized = line
     .trim()
     .replace(/(\d)\s*\.\s*(\d{2})(?!\d)/g, '$1.$2')
@@ -171,6 +205,17 @@ function parsePureMoneyLine(line: string): number | null {
   const intMatch = /^(?:₱|PHP|Php|\$|€|£|¥|P)\s*(\d{1,3}(?:,\d{3})+|\d{2,7})$/.exec(normalized);
   if (intMatch && intMatch[1]) {
     return toMinorUnits(intMatch[1]);
+  }
+  if (opts?.allowBareInteger) {
+    const bareIntMatch = /^(?:₱|PHP|Php|\$|€|£|¥|P)?\s*(\d{1,3}(?:,\d{3})+|\d{2,7})$/.exec(
+      normalized
+    );
+    if (bareIntMatch && bareIntMatch[1] && !/^0\d/.test(bareIntMatch[1].replace(/,/g, ''))) {
+      const val = toMinorUnits(bareIntMatch[1]);
+      if (val !== null && val >= 1000 && val <= 999_999_900) {
+        return val;
+      }
+    }
   }
   return null;
 }
@@ -197,6 +242,25 @@ type SummaryFieldKind =
   | 'amount_hint';
 
 function classifySummaryLabel(lower: string): SummaryFieldKind | null {
+  // Guard BIR non-money footer / ID labels first
+  if (
+    /\b(?:sc\/pwd.*(?:id|signature)|solo\s+parent\s+id|authorized\s+person|bir\s+atp|date\s+issued|date\s+of\s+accreditation|printer'?s?\s+accred|printing\s+press|100\s+bks)\b/.test(
+      lower
+    )
+  ) {
+    return null;
+  }
+  // Classify Less: VAT / Add: VAT / Withholding Tax strictly as 'tax' before discount/amount_hint
+  if (
+    /\b(?:less\s*:?\s*vat|add\s*:?\s*vat|withholding\s+tax|less\s*:?\s*withholding\s+tax)\b/.test(
+      lower
+    )
+  ) {
+    return 'tax';
+  }
+  if (/\b(?:amount\s+net\s+of\s+vat|net\s+of\s+vat)\b/.test(lower)) {
+    return 'vatable_sales';
+  }
   // Guard false totals FIRST so savings/tax/item-count/change rows are never mistaken for final total!
   if (
     /\b(?:total\s+savings?|total\s+saved|you\s+saved|savings?|promo|voucher|coupon)\b/.test(lower)
@@ -311,16 +375,22 @@ function formatDateYmd(year: number, month: number, day: number): string | null 
   return isValidDateString(candidate) ? candidate : null;
 }
 
-export function parseReceiptDate(text: string): string | null {
-  // 1. ISO YYYY-MM-DD or YYYY/MM/DD
-  const iso = /\b((?:19|20)\d{2})[\/\-](\d{1,2})[\/\-](\d{1,2})\b/.exec(text);
+function isBirPermitFooterLine(line: string): boolean {
+  return /\b(?:date\s+issued|issued\s+date|date\s+of\s+accreditation|accreditation|valid\s+until|validity|expiry|exp\.?\s*date|bir\s+atp|atp\s+no|ptu\s+no|permit\s+to\s+use|printing\s+press|printer'?s?\s+accred|serial\s+no|series\s+from|100\s+bks)\b/i.test(
+    line
+  );
+}
+
+function extractFirstDateFromText(segment: string): string | null {
+  // 1. ISO YYYY-MM-DD or YYYY/MM/DD (allowing optional spaces around separators)
+  const iso = /\b((?:19|20)\d{2})\s*[\/\-]\s*(\d{1,2})\s*[\/\-]\s*(\d{1,2})\b/.exec(segment);
   if (iso) {
     const parsed = formatDateYmd(Number(iso[1]), Number(iso[2]), Number(iso[3]));
     if (parsed) return parsed;
   }
 
   // 2. Named month: "Dec 21, 2026" or "21 December 2026"
-  const named1 = /\b(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+(\d{1,2}),?\s+(\d{2,4})\b/i.exec(text);
+  const named1 = /\b(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+(\d{1,2}),?\s+(\d{2,4})\b/i.exec(segment);
   if (named1) {
     const m = MONTH_MAP[(named1[1] ?? '').toLowerCase()];
     if (m) {
@@ -329,7 +399,7 @@ export function parseReceiptDate(text: string): string | null {
     }
   }
 
-  const named2 = /\b(\d{1,2})\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?,?\s+(\d{2,4})\b/i.exec(text);
+  const named2 = /\b(\d{1,2})\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?,?\s+(\d{2,4})\b/i.exec(segment);
   if (named2) {
     const m = MONTH_MAP[(named2[2] ?? '').toLowerCase()];
     if (m) {
@@ -338,8 +408,23 @@ export function parseReceiptDate(text: string): string | null {
     }
   }
 
-  // 3. Numeric MM/DD/YYYY or DD/MM/YYYY (Philippines predominantly uses MM/DD/YYYY)
-  const numeric = /\b(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})\b/.exec(text);
+  // 3. BIR pre-printed spaced-year handwritten format: "12 / 12 20 26" or "12/12 2026"
+  const birSpaced =
+    /\b(\d{1,2})\s*[\/\-]\s*(\d{1,2})\s+(?:20\s*(\d{2})|((?:19|20)\d{2}))\b/.exec(segment);
+  if (birSpaced) {
+    const a = Number(birSpaced[1]);
+    const b = Number(birSpaced[2]);
+    const y = birSpaced[3] ? 2000 + Number(birSpaced[3]) : Number(birSpaced[4]);
+    if (a > 12 && b <= 12) {
+      const parsed = formatDateYmd(y, b, a);
+      if (parsed) return parsed;
+    }
+    const parsed = formatDateYmd(y, a, b);
+    if (parsed) return parsed;
+  }
+
+  // 4. Numeric MM/DD/YYYY or DD/MM/YYYY (Philippines predominantly uses MM/DD/YYYY)
+  const numeric = /\b(\d{1,2})\s*[\/\-]\s*(\d{1,2})\s*[\/\-]\s*(\d{2,4})\b/.exec(segment);
   if (numeric) {
     const a = Number(numeric[1]);
     const b = Number(numeric[2]);
@@ -353,12 +438,75 @@ export function parseReceiptDate(text: string): string | null {
   return null;
 }
 
+function extractBirFooterDates(text: string): Set<string> {
+  const dates = new Set<string>();
+  for (const line of text.split(/\r?\n/)) {
+    if (!isBirPermitFooterLine(line)) continue;
+    const found = extractFirstDateFromText(line);
+    if (found) dates.add(found);
+  }
+  return dates;
+}
+
+export function parseReceiptDate(text: string): string | null {
+  const nonFooterLines = text
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0 && !isBirPermitFooterLine(l));
+
+  // Prioritize explicit DATE / Due Date lines outside BIR permit footers
+  for (const line of nonFooterLines) {
+    if (/\b(?:date|due\s+date)\b/i.test(line)) {
+      const parsed = extractFirstDateFromText(line);
+      if (parsed) return parsed;
+    }
+  }
+
+  return extractFirstDateFromText(nonFooterLines.join('\n'));
+}
+
+const BUSINESS_LINE_KEYWORD_RE =
+  /\b(?:corp|inc|ltd|store|mart|shop|cafe|bakery|restaurant|manok|lechon|drug|pharmacy|trading|enterprises|services|depot|bistro|grocery|supermarket|hotel|clinic|hospital|grill|kitchen|hardware|market)\b/i;
+
+export function isAddressOrLocationLine(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed) return false;
+  if (
+    /^(?:\d{1,5}[A-Z]?\s+|\b(?:unit|flr|floor|suite|lot|blk|purok|sitio|zone|phase|bldg\.?|building)\b)/i.test(
+      trimmed
+    )
+  ) {
+    return true;
+  }
+  if (
+    /\b(?:brgy\.?|barangay|street|st\.|ave\.?|avenue|blvd\.?|boulevard|highway|hwy|road|rd\.|purok|sitio|subd\.?|subdivision|bldg\.?|building)\b/i.test(
+      trimmed
+    )
+  ) {
+    return true;
+  }
+  if (
+    /(?:^|,|\s)philippines\b/i.test(trimmed) ||
+    /,\s*(?:metro\s+manila|ncr|nsw|vic|qld|act|singapore|australia|usa)\b/i.test(trimmed) ||
+    /\b(?:province\s+of|municipality\s+of|city\s+of|zip\s*code)\b/i.test(trimmed)
+  ) {
+    return true;
+  }
+  if (
+    /^[A-Za-z0-9.\-\s]+,\s*[A-Za-z.\-\s]+(?:,\s*[A-Za-z.\-\s]+)?$/.test(trimmed) &&
+    !BUSINESS_LINE_KEYWORD_RE.test(trimmed)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function isBoilerplateLine(line: string): boolean {
   const trimmed = line.trim();
   if (trimmed.length < 2) return true;
   if (/^[\-*=_#.:/\\|\s]+$/.test(trimmed)) return true;
   if (
-    /^(?:official\s+receipt|sales\s+invoice|tax\s+invoice|acknowledg?ement\s+receipt|payment\s+confirmation|transaction\s+receipt|receipt|invoice|vat\s+reg|non[-\s]?vat|tin\b|min\b|ptu\b|sn\b|s\/n|pos\b|terminal|tel\b|phone|mobile|www\.|http|email|date\b|time\b|cashier|staff|server|table|or\s*#?|si\s*#?|ref\s*#?|reference|thank\s+you|this\s+serves\s+as|bir\s+permit|serial\s+no|accred)/i.test(
+    /^(?:official\s+receipt|sales\s+invoice|cash\s+invoice|charge\s+invoice|tax\s+invoice|acknowledg?ement\s+receipt|payment\s+confirmation|transaction\s+receipt|receipt|invoice|vat\s+reg|non[-\s]?vat|tin\b|min\b|ptu\b|sn\b|s\/n|pos\b|terminal|tel\b|phone|mobile|www\.|http|email|date\b|date\s+issued|date\s+of\s+accreditation|time\b|cashier|staff|server|table|or\s*#?|si\s*#?|ref\s*#?|reference|thank\s+you|this\s+serves\s+as|bir\s+permit|bir\s+atp|serial\s+no|accred|printer'?s?\s+accred|printing\s+press|sold\s+to|registered\s+name|business\s+address|item\s+description|nature\s+of\s+service|sc\/pwd|solo\s+parent|authorized\s+person)/i.test(
       trimmed
     )
   ) {
@@ -384,25 +532,38 @@ export function extractMerchantName(lines: string[]): string | null {
     const labeled = /^(?:merchant|store|biller|vendor|paid\s+to|sent\s+to|received\s+from|from)\s*[:\-]\s*(.+)$/i.exec(line);
     if (labeled && labeled[1]) {
       const cleaned = cleanMerchantName(labeled[1]);
-      if (cleaned.length >= 2 && !isBoilerplateLine(cleaned)) return cleaned;
+      if (cleaned.length >= 2 && !isBoilerplateLine(cleaned) && !isAddressOrLocationLine(cleaned)) {
+        return cleaned;
+      }
     }
   }
 
-  // Otherwise inspect the first 6 lines for the header business name
-  for (const line of lines.slice(0, 6)) {
+  let proprietorFallback: string | null = null;
+  const maxHeaderLines = Math.min(8, lines.length);
+
+  // Inspect header lines for the business name, preferring store name over proprietor line
+  for (let i = 0; i < maxHeaderLines; i += 1) {
+    const line = lines[i] ?? '';
+    if (i > 0 && /^(?:sold\s+to|item\s+description|nature\s+of\s+service)\b/i.test(line)) {
+      break;
+    }
     if (isBoilerplateLine(line)) continue;
-    // Skip street address-like lines (e.g., "123 Ayala Ave., Brgy. San Lorenzo")
-    if (/^(?:\d{1,5}[A-Z]?\s+|\b(?:unit|flr|floor|suite|lot|blk)\b)/i.test(line)) {
-      continue;
-    }
-    if (/\b(?:brgy\.?|barangay|street|st\.|ave\.?|avenue|blvd\.?|boulevard|highway|hwy|road|rd\.)\b/i.test(line)) {
-      continue;
-    }
+    if (isAddressOrLocationLine(line)) continue;
     if (extractMoneyValues(line).length > 0 && line.length < 20) continue;
+
+    if (/[,\-]\s*prop\.?\s*$/i.test(line)) {
+      if (!proprietorFallback) {
+        const cleanedProp = cleanMerchantName(line.replace(/\s*[,\-]\s*prop\.?\s*$/i, ''));
+        if (cleanedProp.length >= 2) proprietorFallback = cleanedProp;
+      }
+      continue;
+    }
+
     const cleaned = cleanMerchantName(line);
     if (cleaned.length >= 2) return cleaned;
   }
-  return null;
+
+  return proprietorFallback;
 }
 
 function extractPaymentMethod(text: string): string | null {
@@ -478,6 +639,10 @@ const EXPENSE_STRONG_PATTERNS = [
   /\bgst\b/i,
   /\bsub\s*total\b/i,
   /\btotal\s+for\s+\d+\s+items?\b/i,
+  /\bcash\s+invoice\b/i,
+  /\bvat\s+reg\.?\s*tin\b/i,
+  /\bless\s*:?\s*vat\b/i,
+  /\bzero[-\s]?rated\s+sales\b/i,
 ];
 
 export function classifyDocumentAndType(
@@ -485,7 +650,7 @@ export function classifyDocumentAndType(
   scanMode: ScanMode
 ): { documentType: ReceiptDocumentType; transactionType: TransactionType; uncertain: boolean } {
   const isUtility = /\b(?:meralco|maynilad|manila\s+water|pldt|converge|electric\s+bill|water\s+bill|internet\s+bill|statement\s+of\s+account|kwh|meter\s+no|billing\s+period|current\s+charges|due\s+date)\b/i.test(text);
-  const isSalesInvoice = /\b(?:sales\s+invoice|tax\s+invoice|commercial\s+invoice)\b/i.test(text);
+  const isSalesInvoice = /\b(?:sales\s+invoice|cash\s+invoice|charge\s+invoice|tax\s+invoice|commercial\s+invoice)\b/i.test(text);
   const isPaymentConfirm = /\b(?:payment\s+received|you\s+received|transfer\s+received|funds\s+received|successfully\s+paid|express\s+send|ref(?:erence)?\s*(?:no|#))\b/i.test(text);
 
   const incomeHits = INCOME_STRONG_PATTERNS.reduce((n, re) => n + (re.test(text) ? 1 : 0), 0);
@@ -661,7 +826,7 @@ function matchWallet(paymentMethod: string | null, wallets: Wallet[]): Wallet | 
 }
 
 const SKIP_ITEM_LINE =
-  /\b(?:sub\s*total|subtotal|grand\s+total|total\s+due|amount\s+due|total\s+amount|amount\s+paid|total\s+sales|invoice\s+total|order\s+total|bill\s+total|net\s+total|balance\s+due|current\s+charges|total\s*[:\s]|total\s+for|tot\.?\s*:|ttl\b|vatable|vat\s+exempt|vat\s+amount|12%\s*vat|zero[-\s]?rated|output\s+vat|gst\b|sales\s+tax|tax\s*:|discount|total\s+savings?|you\s+saved|sc\/pwd|senior\s+citizen|service\s+charge|delivery\s+fee|shipping|handling\s+fee|gratuity|tip\b|cash\b|tendered|change\b|sukli|card\s+payment|eftpos|paywave|contactless|apple\s+pay|google\s+pay|gcash|maya|visa|mastercard|debit|credit|qty\s+item|description|tin\b|abn\b|date\b|time\b|ref\b|or\s*#|si\s*#|invoice\s*#|receipt\s*#|loyalty|rewards?|points?|pts\b|rounding|balance\b|auth(?:orization)?\b|approval\b|terminal\b|member\b|acct\b|account\s*#|store\s*#|branch\b|saved\b)\b/i;
+  /\b(?:sub\s*total|subtotal|grand\s+total|total\s+due|amount\s+due|total\s+amount|amount\s+paid|total\s+sales|invoice\s+total|order\s+total|bill\s+total|net\s+total|balance\s+due|current\s+charges|total\s*[:\s]|total\s+for|tot\.?\s*:|ttl\b|vatable|vat\s+exempt|vat\s+amount|12%\s*vat|zero[-\s]?rated|output\s+vat|less\s*:?\s*vat|add\s*:?\s*vat|amount\s+net\s+of\s+vat|withholding\s+tax|gst\b|sales\s+tax|tax\s*:|discount|total\s+savings?|you\s+saved|sc\/pwd|senior\s+citizen|solo\s+parent|service\s+charge|delivery\s+fee|shipping|handling\s+fee|gratuity|tip\b|cash\b|cash\s+invoice|tendered|change\b|sukli|card\s+payment|eftpos|paywave|contactless|apple\s+pay|google\s+pay|gcash|maya|visa|mastercard|debit|credit|qty\s+item|description|item\s+description|nature\s+of\s+service|unit\s+price|quantity|sold\s+to|registered\s+name|business\s+address|signature|authorized\s+person|printing\s+press|bir\s+atp|date\s+issued|date\s+of\s+accreditation|printer'?s?\s+accreditation|tin\b|abn\b|date\b|time\b|ref\b|or\s*#|si\s*#|invoice\s*#|receipt\s*#|loyalty|rewards?|points?|pts\b|rounding|balance\b|auth(?:orization)?\b|approval\b|terminal\b|member\b|acct\b|account\s*#|store\s*#|branch\b|saved\b)\b/i;
 
 function isNegativeMoneyLine(line: string): boolean {
   const t = line.trim();
@@ -737,7 +902,7 @@ function extractLineItems(
       if (lineTotal === null) {
         lineTotal = Math.round(qtyDetail.qty * qtyDetail.unitPriceMinor);
       }
-      if (cleanName.length >= 2 && lineTotal > 0) {
+      if (cleanName.length >= 2 && !isPlaceholderOrFormHeaderItem(cleanName) && lineTotal > 0) {
         const cat = matchCategory(cleanName, 'expense', categories);
         items.push({
           name: cleanName.slice(0, 80),
@@ -771,7 +936,7 @@ function extractLineItems(
         const name = (qtyPrefix[2] ?? '').trim();
         const firstVal = toMinorUnits(qtyPrefix[3] ?? '');
         const secondVal = qtyPrefix[4] ? toMinorUnits(qtyPrefix[4]) : null;
-        if (name.length >= 2 && firstVal !== null && firstVal > 0) {
+        if (name.length >= 2 && !isPlaceholderOrFormHeaderItem(name) && firstVal !== null && firstVal > 0) {
           const totalMinor = secondVal ?? firstVal;
           const unitPriceMinor = secondVal !== null ? firstVal : Math.round(totalMinor / qty);
           const cat = matchCategory(name, 'expense', categories);
@@ -800,7 +965,7 @@ function extractLineItems(
           qty = Math.max(1, Number(trailQty[1]) || 1);
           name = name.replace(/\s*\(\d+\)$/, '').trim();
         }
-        if (name.length >= 2 && /[a-zA-Z]/.test(name) && totalMinor !== null && totalMinor > 0) {
+        if (name.length >= 2 && !isPlaceholderOrFormHeaderItem(name) && /[a-zA-Z]/.test(name) && totalMinor !== null && totalMinor > 0) {
           const cat = matchCategory(name, 'expense', categories);
           items.push({
             name: name.slice(0, 80),
@@ -820,7 +985,7 @@ function extractLineItems(
     // Pattern C: Split-line item name on line i + unconsumed pure price line on line i+1
     if (i + 1 < lines.length && !used.has(i + 1) && isLikelyProductNameLine(line)) {
       const nextPrice = parsePureMoneyLine(nextLine);
-      if (nextPrice !== null && nextPrice > 0) {
+      if (nextPrice !== null && nextPrice > 0 && !isPlaceholderOrFormHeaderItem(line)) {
         const cat = matchCategory(line, 'expense', categories);
         items.push({
           name: line.slice(0, 80),
@@ -1007,7 +1172,7 @@ export function parseReceiptTextDeterministic(
         if (val !== null && val > 0) totalCandidates.push({ value: val, priority: 100, lineIdx });
         break;
       case 'total_mid':
-        if (val !== null && val > 0) totalCandidates.push({ value: val, priority: 90, lineIdx });
+        if (val !== null && val > 0) totalCandidates.push({ value: val, priority: 85, lineIdx });
         break;
       case 'total_low':
         if (val !== null && val > 0) totalCandidates.push({ value: val, priority: 80, lineIdx });
@@ -1021,6 +1186,14 @@ export function parseReceiptTextDeterministic(
   // Track lines already paired by column-block or adjacent lookahead/lookbehind
   const consumedLabelLines = new Set<number>();
   const consumedAmountLines = new Set<number>();
+  const nonTotalSummaryLines = new Set<number>();
+  const isNonTotalKind = (kind: SummaryFieldKind) =>
+    kind === 'tax' ||
+    kind === 'change' ||
+    kind === 'discount' ||
+    kind === 'vatable_sales' ||
+    kind === 'vat_exempt' ||
+    kind === 'zero_rated';
   let firstSummaryLineIdx: number | null = null;
   const noteSummaryIdx = (idx: number, kind: SummaryFieldKind) => {
     if (
@@ -1049,7 +1222,13 @@ export function parseReceiptTextDeterministic(
     if (/^[\-*=_#.:/\\|\s]+$/.test(t)) return true;
     if (/^\(?\d+\s*items?\)?$/i.test(t)) return true;
     if (/^qty\s*[:#]?\s*\d+$/i.test(t)) return true;
-    if (/^(?:incl\.?\s*gst|incl\.?\s*vat|gst\s+incl|vat\s+incl)$/i.test(t)) return true;
+    if (
+      /^\(?(?:incl\.?\s*gst|incl\.?\s*vat|gst\s+incl|vat\s+incl\.?|vat\s+inclusive|sc\/pwd\/naa\/mov\/sp|sc\/pwd)\)?$/i.test(
+        t
+      )
+    ) {
+      return true;
+    }
     return false;
   };
 
@@ -1088,7 +1267,7 @@ export function parseReceiptTextDeterministic(
           k += 1;
           continue;
         }
-        const pure = parsePureMoneyLine(valLine);
+        const pure = parsePureMoneyLine(valLine, { allowBareInteger: true });
         if (pure !== null && !consumedAmountLines.has(k)) {
           valueBlock.push({ lineIdx: k, val: pure });
           k += 1;
@@ -1105,6 +1284,10 @@ export function parseReceiptTextDeterministic(
           noteSummaryIdx(lbl.lineIdx, lbl.kind);
           consumedLabelLines.add(lbl.lineIdx);
           consumedAmountLines.add(amt.lineIdx);
+          if (isNonTotalKind(lbl.kind)) {
+            nonTotalSummaryLines.add(lbl.lineIdx);
+            nonTotalSummaryLines.add(amt.lineIdx);
+          }
         }
         i = k - 1;
       }
@@ -1120,17 +1303,22 @@ export function parseReceiptTextDeterministic(
     if (!kind) continue;
 
     consumedLabelLines.add(i);
+    if (isNonTotalKind(kind)) nonTotalSummaryLines.add(i);
     noteSummaryIdx(i, kind);
 
     const allowIntCurrency =
       kind === 'total_high' ||
       kind === 'total_mid' ||
       kind === 'total_low' ||
+      kind === 'subtotal' ||
       kind === 'cash_bare' ||
       kind === 'tendered' ||
       kind === 'card_paid' ||
       kind === 'change';
-    const amounts = extractMoneyValues(line, { allowBareIntegerCurrency: allowIntCurrency });
+    let amounts = extractMoneyValues(line, { allowBareIntegerCurrency: allowIntCurrency });
+    if (amounts.length === 0 && allowIntCurrency) {
+      amounts = extractMoneyValues(line, { allowBareIntegerCurrency: true, allowBareInteger: true });
+    }
     let val = amounts.length > 0 ? (amounts[amounts.length - 1] ?? null) : null;
 
     if (val === null) {
@@ -1145,10 +1333,11 @@ export function parseReceiptTextDeterministic(
           nextIdx += 1;
           continue;
         }
-        const nextVal = parsePureMoneyLine(cand);
+        const nextVal = parsePureMoneyLine(cand, { allowBareInteger: allowIntCurrency });
         if (nextVal !== null) {
           val = nextVal;
           consumedAmountLines.add(nextIdx);
+          if (isNonTotalKind(kind)) nonTotalSummaryLines.add(nextIdx);
         }
         break;
       }
@@ -1158,13 +1347,14 @@ export function parseReceiptTextDeterministic(
       if (val === null && i - 1 >= 0 && !consumedAmountLines.has(i - 1)) {
         const prevLine = lines[i - 1] ?? '';
         const prevPrevLine = i - 2 >= 0 ? (lines[i - 2] ?? '') : '';
-        const prevVal = parsePureMoneyLine(prevLine);
+        const prevVal = parsePureMoneyLine(prevLine, { allowBareInteger: allowIntCurrency });
         const prevLooksLikeItemPrice = Boolean(
           prevPrevLine && isLikelyProductNameLine(prevPrevLine)
         );
         if (prevVal !== null && !prevLooksLikeItemPrice) {
           val = prevVal;
           consumedAmountLines.add(i - 1);
+          if (isNonTotalKind(kind)) nonTotalSummaryLines.add(i - 1);
         }
       }
     }
@@ -1227,6 +1417,13 @@ export function parseReceiptTextDeterministic(
   const plausibleInOrder: number[] = [];
   const unlabeledItemPrices: number[] = [];
   const plausibleSet = new Set<number>();
+  const nonTaxFallbackSet = new Set<number>();
+  for (const cand of totalCandidates) {
+    if (cand.value >= 100 && cand.value <= 100_000_000) {
+      plausibleSet.add(cand.value);
+      nonTaxFallbackSet.add(cand.value);
+    }
+  }
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i] ?? '';
     if (
@@ -1249,6 +1446,9 @@ export function parseReceiptTextDeterministic(
       if (v >= 100 && v <= 100_000_000) {
         plausibleInOrder.push(v);
         plausibleSet.add(v);
+        if (!nonTotalSummaryLines.has(i)) {
+          nonTaxFallbackSet.add(v);
+        }
         if (isUnlabeledItemLine) {
           unlabeledItemPrices.push(v);
         }
@@ -1256,6 +1456,7 @@ export function parseReceiptTextDeterministic(
     }
   }
   const detectedAmountsMinor = Array.from(plausibleSet).sort((a, b) => b - a).slice(0, 8);
+  const nonTaxFallbackAmounts = Array.from(nonTaxFallbackSet).sort((a, b) => b - a);
 
   // Corroborated scoring for labeled total candidates
   const scoreCandidate = (cand: { value: number; priority: number; lineIdx: number }): number => {
@@ -1386,8 +1587,8 @@ export function parseReceiptTextDeterministic(
           totalCalculationSummary = `Calculated by summing ${unlabeledItemPrices.length} item prices`;
           warnings.push('No total label found — summed detected item prices. Please verify.');
         }
-      } else if (detectedAmountsMinor.length > 0) {
-        totalMinor = detectedAmountsMinor[0] ?? null;
+      } else if (nonTaxFallbackAmounts.length > 0) {
+        totalMinor = nonTaxFallbackAmounts[0] ?? null;
         totalSource = 'largest_guess';
         totalEstimatedFallback = true;
         warnings.push(
@@ -1549,9 +1750,69 @@ export function validateAndReconcileExtraction(params: ReconcileParams): Receipt
 
   if (aiOutput) {
     extractionEngine = 'executorch_llm';
-    if (aiOutput.document_type !== 'unknown') documentType = aiOutput.document_type;
-    if (aiOutput.merchant && !merchantName) merchantName = aiOutput.merchant;
-    if (aiOutput.transaction_date && !transactionDate && isValidDateString(aiOutput.transaction_date)) {
+    const normalizedOcr = normalizeMessyOcrText(ocr.text);
+    const footerDates = extractBirFooterDates(normalizedOcr);
+    const ocrMoneyPool = new Set<number>(det.detectedAmountsMinor);
+    for (const l of normalizedOcr.split(/\r?\n/)) {
+      for (const v of extractMoneyValues(l, { allowBareIntegerCurrency: true })) {
+        ocrMoneyPool.add(v);
+      }
+      if (
+        !isBirPermitFooterLine(l) &&
+        !/\b(?:tin|abn|tel|phone|mobile|date|time|serial|invoice\s*no|receipt\s*no|ref\s*no|bks)\b/i.test(
+          l
+        )
+      ) {
+        for (const v of extractMoneyValues(l, {
+          allowBareIntegerCurrency: true,
+          allowBareInteger: true,
+        })) {
+          ocrMoneyPool.add(v);
+        }
+      }
+    }
+    const cashNet =
+      det.tenderedMinor !== null &&
+      det.changeMinor !== null &&
+      det.tenderedMinor > det.changeMinor
+        ? det.tenderedMinor - det.changeMinor
+        : null;
+    if (cashNet !== null) ocrMoneyPool.add(cashNet);
+    if (det.calculatedItemsTotalMinor !== null) ocrMoneyPool.add(det.calculatedItemsTotalMinor);
+
+    const matchesPool = (val: number) => {
+      for (const p of ocrMoneyPool) {
+        if (Math.abs(p - val) <= 5) return true;
+      }
+      return false;
+    };
+
+    if (
+      documentType === 'unknown' &&
+      aiOutput.document_type !== 'unknown' &&
+      !(transactionType === 'expense' && aiOutput.document_type === 'income_receipt') &&
+      !(
+        transactionType === 'income' &&
+        (aiOutput.document_type === 'expense_receipt' ||
+          aiOutput.document_type === 'utility_bill')
+      )
+    ) {
+      documentType = aiOutput.document_type;
+    }
+    if (
+      aiOutput.merchant &&
+      !merchantName &&
+      !isBoilerplateLine(aiOutput.merchant) &&
+      !isAddressOrLocationLine(aiOutput.merchant)
+    ) {
+      merchantName = aiOutput.merchant;
+    }
+    if (
+      aiOutput.transaction_date &&
+      !transactionDate &&
+      isValidDateString(aiOutput.transaction_date) &&
+      !footerDates.has(aiOutput.transaction_date)
+    ) {
       transactionDate = aiOutput.transaction_date;
       missingFields.delete('transaction_date');
     }
@@ -1567,29 +1828,6 @@ export function validateAndReconcileExtraction(params: ReconcileParams): Receipt
 
     // Grounding & 100× scale repair for local LLM totals
     if (aiOutput.total_minor !== null && aiOutput.total_minor > 0) {
-      const normalizedOcr = normalizeMessyOcrText(ocr.text);
-      const ocrMoneyPool = new Set<number>(det.detectedAmountsMinor);
-      for (const l of normalizedOcr.split(/\r?\n/)) {
-        for (const v of extractMoneyValues(l, { allowBareIntegerCurrency: true })) {
-          ocrMoneyPool.add(v);
-        }
-      }
-      const cashNet =
-        det.tenderedMinor !== null &&
-        det.changeMinor !== null &&
-        det.tenderedMinor > det.changeMinor
-          ? det.tenderedMinor - det.changeMinor
-          : null;
-      if (cashNet !== null) ocrMoneyPool.add(cashNet);
-      if (det.calculatedItemsTotalMinor !== null) ocrMoneyPool.add(det.calculatedItemsTotalMinor);
-
-      const matchesPool = (val: number) => {
-        for (const p of ocrMoneyPool) {
-          if (Math.abs(p - val) <= 5) return true;
-        }
-        return false;
-      };
-
       // Repair 100× under-scaled integer from small LLMs (e.g., 275 meaning ₱275.00 instead of 27500)
       let aiTotal = aiOutput.total_minor;
       if (!matchesPool(aiTotal) && matchesPool(aiTotal * 100)) {
@@ -1649,25 +1887,52 @@ export function validateAndReconcileExtraction(params: ReconcileParams): Receipt
     }
 
     if (items.length === 0 && aiOutput.items.length > 0) {
-      items = aiOutput.items.map((it) => {
-        const cat = matchCategory(
-          it.suggested_category ?? it.name,
-          transactionType,
-          categories
-        );
-        return {
-          name: it.name,
-          quantity: it.quantity,
-          unitPriceMinor: it.unit_price_minor,
-          totalMinor: it.total_minor,
-          suggestedCategory: it.suggested_category ?? cat?.name ?? null,
-          categoryId: cat?.id ?? null,
-        };
+      let cleanAiItems = stripRepetitionLoopItems(aiOutput.items, totalMinor);
+      const lowerOcr = normalizedOcr.toLowerCase();
+      cleanAiItems = cleanAiItems.filter((it) => {
+        const priceGrounded = matchesPool(it.total_minor) || matchesPool(it.total_minor * 100);
+        const words = it.name
+          .toLowerCase()
+          .split(/[^a-z0-9]+/)
+          .filter((w) => w.length >= 3);
+        const wordGrounded = words.some((w) => lowerOcr.includes(w));
+        return priceGrounded && wordGrounded;
       });
+      const cleanSum = cleanAiItems.reduce((s, it) => s + it.total_minor, 0);
+      if (totalMinor !== null && totalMinor > 0 && cleanSum > totalMinor * 1.5) {
+        cleanAiItems = [];
+      }
+      if (cleanAiItems.length > 0) {
+        items = cleanAiItems.map((it) => {
+          const cat = matchCategory(
+            it.suggested_category ?? it.name,
+            transactionType,
+            categories
+          );
+          return {
+            name: it.name,
+            quantity: it.quantity,
+            unitPriceMinor: it.unit_price_minor,
+            totalMinor: it.total_minor,
+            suggestedCategory: it.suggested_category ?? cat?.name ?? null,
+            categoryId: cat?.id ?? null,
+          };
+        });
+      }
     }
 
     for (const w of aiOutput.warnings) warnings.push(w);
     for (const f of aiOutput.missing_fields) missingFields.add(f);
+  }
+
+  // Enforce documentType <-> transactionType consistency
+  if (transactionType === 'expense' && documentType === 'income_receipt') {
+    documentType = 'expense_receipt';
+  } else if (
+    transactionType === 'income' &&
+    (documentType === 'expense_receipt' || documentType === 'utility_bill')
+  ) {
+    documentType = 'income_receipt';
   }
 
   // Deduplicate warnings

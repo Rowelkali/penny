@@ -511,7 +511,7 @@ export default function SettingsScreen() {
             icon: 'info',
             iconColor: palette.secondaryText,
             title: 'Version',
-            value: '1.5.0',
+            value: '1.5.1',
           })}
           {renderSettingRow({
             icon: 'shield',

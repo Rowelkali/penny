@@ -30,20 +30,75 @@ function ensureReceiptsDir(): Directory {
   return dir;
 }
 
+const DEFAULT_MAX_WIDTH = 2400;
+const DEFAULT_MAX_HEIGHT = 6400;
+const DEFAULT_MAX_PIXELS = 10_000_000;
+const MAX_HASH_FILE_BYTES = 12_000_000;
+
+export interface SafeResizeOptions {
+  maxWidth?: number;
+  maxHeight?: number;
+  maxPixels?: number;
+}
+
+/**
+ * Computes proportional downscale dimensions for ANY image size/aspect ratio
+ * (tiny thumbnails, square, ultra-tall stitched receipts, ultra-wide invoices,
+ * and 48MP–108MP phone photos) while NEVER upscaling small images.
+ * Returns null if the image already fits safely within bounds or has unknown dimensions.
+ */
+export function computeSafeResizeDimensions(
+  width: number,
+  height: number,
+  opts: SafeResizeOptions = {}
+): { width: number; height: number } | null {
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    return null;
+  }
+  const maxWidth = opts.maxWidth ?? DEFAULT_MAX_WIDTH;
+  const maxHeight = opts.maxHeight ?? DEFAULT_MAX_HEIGHT;
+  const maxPixels = opts.maxPixels ?? DEFAULT_MAX_PIXELS;
+
+  const wScale = maxWidth > 0 && width > maxWidth ? maxWidth / width : 1;
+  const hScale = maxHeight > 0 && height > maxHeight ? maxHeight / height : 1;
+  const area = width * height;
+  const pxScale = maxPixels > 0 && area > maxPixels ? Math.sqrt(maxPixels / area) : 1;
+  const scale = Math.min(wScale, hScale, pxScale);
+
+  if (scale >= 1) return null;
+  return {
+    width: Math.max(1, Math.round(width * scale)),
+    height: Math.max(1, Math.round(height * scale)),
+  };
+}
+
+function clampCropRect(crop: CropRect, sourceWidth: number, sourceHeight: number): CropRect | null {
+  if (sourceWidth <= 1 || sourceHeight <= 1) return null;
+  const originX = Math.max(0, Math.min(sourceWidth - 1, Math.round(crop.originX)));
+  const originY = Math.max(0, Math.min(sourceHeight - 1, Math.round(crop.originY)));
+  const maxW = sourceWidth - originX;
+  const maxH = sourceHeight - originY;
+  const width = Math.max(1, Math.min(maxW, Math.round(crop.width)));
+  const height = Math.max(1, Math.min(maxH, Math.round(crop.height)));
+  return { originX, originY, width, height };
+}
+
 /**
  * Optimizes a captured/imported receipt image locally for OCR:
+ * - Accepts ANY image size, aspect ratio, or format (HEIC/ProRAW/PNG/WebP/JPEG)
  * - Optional rotation (e.g. 90°, 180°, 270°)
- * - Optional crop rectangle to strip distracting background
+ * - Optional safely-clamped crop rectangle to strip distracting background
  * - Downscales ONLY oversized photos proportionally (never upscales small screenshots
- *   and preserves tall receipt aspect ratios up to maxHeight)
+ *   and preserves ultra-tall receipt aspect ratios up to maxHeight)
+ * - Falls back gracefully if an unusual format/EXIF causes batch manipulation to fail
  */
 export async function preprocessReceiptImage(
   uri: string,
   options: PreprocessOptions = {}
 ): Promise<{ uri: string; width: number; height: number }> {
   const actions: ImageManipulator.Action[] = [];
-  const maxWidth = options.maxWidth ?? 2048;
-  const maxHeight = options.maxHeight ?? 4200;
+  const maxWidth = options.maxWidth ?? DEFAULT_MAX_WIDTH;
+  const maxHeight = options.maxHeight ?? DEFAULT_MAX_HEIGHT;
   const compress = options.compress ?? 0.92;
 
   const isRightAngleSwap =
@@ -54,70 +109,90 @@ export async function preprocessReceiptImage(
     actions.push({ rotate: options.rotateDegrees });
   }
 
-  if (options.crop) {
-    actions.push({ crop: options.crop });
-  }
-
-  // Compute effective dimensions when caller provides sourceWidth/sourceHeight
   const hasSourceDims =
     typeof options.sourceWidth === 'number' &&
     options.sourceWidth > 0 &&
     typeof options.sourceHeight === 'number' &&
     options.sourceHeight > 0;
 
-  if (hasSourceDims) {
-    const rawW = options.crop ? options.crop.width : options.sourceWidth!;
-    const rawH = options.crop ? options.crop.height : options.sourceHeight!;
-    const effW = isRightAngleSwap ? rawH : rawW;
-    const effH = isRightAngleSwap ? rawW : rawH;
-    const scale = Math.min(
-      maxWidth > 0 && effW > maxWidth ? maxWidth / effW : 1,
-      maxHeight > 0 && effH > maxHeight ? maxHeight / effH : 1
-    );
-    if (scale < 1) {
-      actions.push({
-        resize: {
-          width: Math.max(1, Math.round(effW * scale)),
-          height: Math.max(1, Math.round(effH * scale)),
-        },
-      });
+  let effectiveCrop: CropRect | null = null;
+  if (options.crop) {
+    effectiveCrop = hasSourceDims
+      ? clampCropRect(options.crop, options.sourceWidth!, options.sourceHeight!)
+      : options.crop;
+    if (effectiveCrop) {
+      actions.push({ crop: effectiveCrop });
     }
   }
 
-  const result = await ImageManipulator.manipulateAsync(uri, actions, {
-    compress,
-    format: ImageManipulator.SaveFormat.JPEG,
-  });
-
-  // If caller didn't supply dimensions, check output and downscale proportionally only if oversized
-  if (
-    !hasSourceDims &&
-    ((maxWidth > 0 && result.width > maxWidth) ||
-      (maxHeight > 0 && result.height > maxHeight))
-  ) {
-    const scale = Math.min(
-      maxWidth > 0 && result.width > maxWidth ? maxWidth / result.width : 1,
-      maxHeight > 0 && result.height > maxHeight ? maxHeight / result.height : 1
-    );
-    const resized = await ImageManipulator.manipulateAsync(
-      result.uri,
-      [
-        {
-          resize: {
-            width: Math.max(1, Math.round(result.width * scale)),
-            height: Math.max(1, Math.round(result.height * scale)),
-          },
-        },
-      ],
-      {
-        compress,
-        format: ImageManipulator.SaveFormat.JPEG,
-      }
-    );
-    return { uri: resized.uri, width: resized.width, height: resized.height };
+  if (hasSourceDims) {
+    const rawW = effectiveCrop ? effectiveCrop.width : options.sourceWidth!;
+    const rawH = effectiveCrop ? effectiveCrop.height : options.sourceHeight!;
+    const effW = isRightAngleSwap ? rawH : rawW;
+    const effH = isRightAngleSwap ? rawW : rawH;
+    const target = computeSafeResizeDimensions(effW, effH, { maxWidth, maxHeight });
+    if (target) {
+      actions.push({ resize: target });
+    }
   }
 
-  return { uri: result.uri, width: result.width, height: result.height };
+  try {
+    const result = await ImageManipulator.manipulateAsync(uri, actions, {
+      compress,
+      format: ImageManipulator.SaveFormat.JPEG,
+    });
+
+    // If caller didn't supply dimensions, check output and downscale proportionally only if oversized
+    if (!hasSourceDims) {
+      const target = computeSafeResizeDimensions(result.width, result.height, {
+        maxWidth,
+        maxHeight,
+      });
+      if (target) {
+        const resized = await ImageManipulator.manipulateAsync(
+          result.uri,
+          [{ resize: target }],
+          {
+            compress,
+            format: ImageManipulator.SaveFormat.JPEG,
+          }
+        );
+        return { uri: resized.uri, width: resized.width, height: resized.height };
+      }
+    }
+
+    return { uri: result.uri, width: result.width, height: result.height };
+  } catch {
+    // Resilient fallback for unusual formats or EXIF orientation mismatches
+    try {
+      const normalized = await ImageManipulator.manipulateAsync(uri, [], {
+        compress,
+        format: ImageManipulator.SaveFormat.JPEG,
+      });
+      const target = computeSafeResizeDimensions(normalized.width, normalized.height, {
+        maxWidth,
+        maxHeight,
+      });
+      if (target) {
+        const resized = await ImageManipulator.manipulateAsync(
+          normalized.uri,
+          [{ resize: target }],
+          {
+            compress,
+            format: ImageManipulator.SaveFormat.JPEG,
+          }
+        );
+        return { uri: resized.uri, width: resized.width, height: resized.height };
+      }
+      return { uri: normalized.uri, width: normalized.width, height: normalized.height };
+    } catch {
+      return {
+        uri,
+        width: options.sourceWidth ?? 0,
+        height: options.sourceHeight ?? 0,
+      };
+    }
+  }
 }
 
 /**
@@ -129,6 +204,7 @@ export async function computeReceiptImageHash(uri: string): Promise<string | nul
   try {
     const file = new File(uri);
     if (!file.exists) return null;
+    if ((file.size ?? 0) > MAX_HASH_FILE_BYTES) return null;
     const base64 = await file.base64();
     if (!base64 || base64.length === 0) return null;
     return await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, base64);
@@ -151,9 +227,26 @@ export async function persistReceiptImage(sourceUri: string): Promise<string> {
   if (destination.exists) {
     destination.delete();
   }
-  const source = new File(sourceUri);
-  await source.copy(destination);
-  return destination.uri;
+  try {
+    const source = new File(sourceUri);
+    await source.copy(destination);
+    return destination.uri;
+  } catch {
+    try {
+      const normalized = await ImageManipulator.manipulateAsync(sourceUri, [], {
+        compress: 0.9,
+        format: ImageManipulator.SaveFormat.JPEG,
+      });
+      if (destination.exists) {
+        destination.delete();
+      }
+      const fallbackSource = new File(normalized.uri);
+      await fallbackSource.copy(destination);
+      return destination.uri;
+    } catch {
+      return sourceUri;
+    }
+  }
 }
 
 /**

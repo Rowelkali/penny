@@ -46,6 +46,7 @@ import {
 import { FONT_FAMILY, FONT_SIZE, RADIUS, SHADOW, SPACING } from '@/theme';
 import type {
   ReceiptAnalysisResult,
+  ReceiptDocumentType,
   ScanMode,
   TransactionType,
 } from '@/types/models';
@@ -92,9 +93,27 @@ const PROCESSING_STEPS = [
 function classifyAspectLabel(width: number, height: number): string {
   if (width <= 0 || height <= 0) return 'Full Frame';
   const ratio = height / width;
+  if (ratio >= 3.0) return 'Ultra-Long Receipt • Full Frame';
   if (ratio >= 1.9) return 'Tall Receipt • Full Frame';
   if (ratio <= 0.85) return 'Wide Receipt • Full Frame';
+  if (ratio <= 1.18) return 'Square • Full Frame';
   return 'Standard • Full Frame';
+}
+
+function resolveDocumentTypeForTxType(
+  rawType: ReceiptDocumentType | undefined,
+  txType: TransactionType
+): ReceiptDocumentType {
+  if (!rawType || rawType === 'unknown') {
+    return txType === 'income' ? 'income_receipt' : 'expense_receipt';
+  }
+  if (txType === 'expense' && rawType === 'income_receipt') {
+    return 'expense_receipt';
+  }
+  if (txType === 'income' && (rawType === 'expense_receipt' || rawType === 'utility_bill')) {
+    return 'income_receipt';
+  }
+  return rawType;
 }
 
 function formatRateInput(rate: number): string {
@@ -342,8 +361,8 @@ export default function ScanReceiptScreen() {
         const processed = await preprocessReceiptImage(finalImageUri, {
           sourceWidth: workingWidth > 0 ? workingWidth : undefined,
           sourceHeight: workingHeight > 0 ? workingHeight : undefined,
-          maxWidth: 2048,
-          maxHeight: 4200,
+          maxWidth: 2400,
+          maxHeight: 6400,
         });
         finalImageUri = processed.uri;
         setWorkingUri(processed.uri);
@@ -512,27 +531,53 @@ export default function ScanReceiptScreen() {
   };
 
   const handlePickGallery = async () => {
-    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (!perm.granted) {
-      showToast('Photo library permission is required to import receipts.', 'warning');
-      return;
-    }
-    // allowsEditing: false ensures ANY receipt size & aspect ratio (long supermarket receipts,
-    // wide invoices, screenshots) imports completely uncropped without iOS 1:1 forcing.
-    const result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ['images'],
-      allowsEditing: false,
-      quality: 1,
-    });
-    if (!result.canceled && result.assets && result.assets[0]) {
-      const asset = result.assets[0];
-      setOriginalUri(asset.uri);
-      setOriginalWidth(asset.width);
-      setOriginalHeight(asset.height);
-      setWorkingUri(asset.uri);
-      setWorkingWidth(asset.width);
-      setWorkingHeight(asset.height);
-      setStep('preview');
+    try {
+      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!perm.granted && perm.accessPrivileges !== 'limited') {
+        showToast('Photo library permission is required to import receipts.', 'warning');
+        return;
+      }
+      // allowsEditing: false + Compatible mode ensures ANY receipt size, format, or aspect ratio
+      // (ultra-long supermarket receipts, wide invoices, tiny screenshots, 48MP HEIC) imports cleanly uncropped.
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        allowsEditing: false,
+        allowsMultipleSelection: false,
+        quality: 1,
+        exif: false,
+        preferredAssetRepresentationMode:
+          ImagePicker.UIImagePickerPreferredAssetRepresentationMode.Compatible,
+        shouldDownloadFromNetwork: true,
+      });
+      if (!result.canceled && result.assets && result.assets[0]) {
+        const asset = result.assets[0];
+        const w = asset.width > 0 ? asset.width : 0;
+        const h = asset.height > 0 ? asset.height : 0;
+        setOriginalUri(asset.uri);
+        setOriginalWidth(w);
+        setOriginalHeight(h);
+        setWorkingUri(asset.uri);
+        setWorkingWidth(w);
+        setWorkingHeight(h);
+        setStep('preview');
+
+        if (w <= 0 || h <= 0) {
+          Image.getSize(
+            asset.uri,
+            (resolvedW, resolvedH) => {
+              if (resolvedW > 0 && resolvedH > 0) {
+                setOriginalWidth(resolvedW);
+                setOriginalHeight(resolvedH);
+                setWorkingWidth(resolvedW);
+                setWorkingHeight(resolvedH);
+              }
+            },
+            () => {}
+          );
+        }
+      }
+    } catch {
+      showToast('Could not open photo library. Try again.', 'error');
     }
   };
 
@@ -543,8 +588,8 @@ export default function ScanReceiptScreen() {
         rotateDegrees: 90,
         sourceWidth: workingWidth > 0 ? workingWidth : undefined,
         sourceHeight: workingHeight > 0 ? workingHeight : undefined,
-        maxWidth: 2048,
-        maxHeight: 4200,
+        maxWidth: 2400,
+        maxHeight: 6400,
       });
       setWorkingUri(res.uri);
       setWorkingWidth(res.width);
@@ -555,22 +600,44 @@ export default function ScanReceiptScreen() {
   };
 
   const handleTrimMargins = async () => {
-    if (!workingUri || workingWidth < 120 || workingHeight < 120) return;
+    if (!workingUri) return;
     try {
+      // First normalize EXIF orientation so crop coordinates match baked-in pixel dimensions
+      let baseUri = workingUri;
+      let baseW = workingWidth;
+      let baseH = workingHeight;
+      if (workingUri === originalUri || baseW <= 0 || baseH <= 0) {
+        const norm = await preprocessReceiptImage(workingUri, {
+          sourceWidth: baseW > 0 ? baseW : undefined,
+          sourceHeight: baseH > 0 ? baseH : undefined,
+          maxWidth: 2400,
+          maxHeight: 6400,
+        });
+        baseUri = norm.uri;
+        baseW = norm.width;
+        baseH = norm.height;
+      }
+      if (baseW < 120 || baseH < 120) {
+        setWorkingUri(baseUri);
+        setWorkingWidth(baseW);
+        setWorkingHeight(baseH);
+        showToast('Image is already compact — full receipt kept', 'info');
+        return;
+      }
       // Gentle trim to keep headers and totals safe on tall receipts
-      const insetX = Math.round(workingWidth * 0.06);
-      const insetY = Math.round(workingHeight * 0.04);
-      const res = await preprocessReceiptImage(workingUri, {
+      const insetX = Math.round(baseW * 0.06);
+      const insetY = Math.round(baseH * 0.04);
+      const res = await preprocessReceiptImage(baseUri, {
         crop: {
           originX: insetX,
           originY: insetY,
-          width: Math.max(100, workingWidth - insetX * 2),
-          height: Math.max(100, workingHeight - insetY * 2),
+          width: Math.max(100, baseW - insetX * 2),
+          height: Math.max(100, baseH - insetY * 2),
         },
-        sourceWidth: workingWidth,
-        sourceHeight: workingHeight,
-        maxWidth: 2048,
-        maxHeight: 4200,
+        sourceWidth: baseW,
+        sourceHeight: baseH,
+        maxWidth: 2400,
+        maxHeight: 6400,
       });
       setWorkingUri(res.uri);
       setWorkingWidth(res.width);
@@ -648,6 +715,7 @@ export default function ScanReceiptScreen() {
           ? await persistReceiptImage(workingUri)
           : null;
 
+      const resolvedDocType = resolveDocumentTypeForTxType(analysis?.documentType, txType);
       const savedRes = await saveReceiptAndTransaction({
         existingReceiptId: params.rescanReceiptId ?? null,
         isAutoSaved: false,
@@ -665,7 +733,7 @@ export default function ScanReceiptScreen() {
           imagePath: persistedPath,
           imageHash,
           merchantName: trimmedTitle,
-          documentType: analysis?.documentType ?? 'unknown',
+          documentType: resolvedDocType,
           transactionDate: txDate,
           amountMinor: receiptAmtMinor,
           currencyCode: normalizedReceiptCurrency,
@@ -691,7 +759,7 @@ export default function ScanReceiptScreen() {
       setGeneratedReceiptData({
         receiptNumber: buildReceiptNumber(savedRes.receipt.id, txDate),
         merchantName: trimmedTitle,
-        documentType: analysis?.documentType ?? 'expense_receipt',
+        documentType: resolvedDocType,
         transactionDate: txDate,
         dateFormat: settings.dateFormat,
         currencyCode: normalizedReceiptCurrency,
@@ -1016,6 +1084,15 @@ export default function ScanReceiptScreen() {
             <AppIcon name="crop" size={15} color={palette.primaryText} />
             <Text style={[styles.toolPillText, { color: palette.primaryText }]}>Trim Margins</Text>
           </Pressable>
+          <Pressable
+            onPress={() => {
+              void handlePickGallery();
+            }}
+            style={[styles.toolPill, { backgroundColor: palette.cardBg, borderColor: palette.cardBorder }]}
+          >
+            <AppIcon name="image" size={15} color={palette.primaryText} />
+            <Text style={[styles.toolPillText, { color: palette.primaryText }]}>Change Photo</Text>
+          </Pressable>
           {isModified && (
             <Pressable
               onPress={handleResetOriginal}
@@ -1314,7 +1391,7 @@ export default function ScanReceiptScreen() {
             <ThermalPaperReceipt
               receiptNumber={buildReceiptNumber(null, txDate)}
               merchantName={title.trim() || analysis?.merchantName || 'Untitled Receipt'}
-              documentType={analysis?.documentType ?? 'expense_receipt'}
+              documentType={resolveDocumentTypeForTxType(analysis?.documentType, txType)}
               transactionDate={txDate}
               dateFormat={settings.dateFormat}
               currencyCode={normalizedReceiptCurrency}

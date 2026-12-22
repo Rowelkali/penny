@@ -1,9 +1,27 @@
 import { DEFAULT_CATEGORIES } from '@/constants/categories';
 import { buildManualOcrResult } from '@/services/ai/ocrEngine';
 import { checkModelDeviceCompatibility, runLocalAiReceiptExtraction } from '@/services/ai/localAiEngine';
+import { computeSafeResizeDimensions } from '@/services/ai/receiptImageService';
 import { normalizeMessyOcrText, validateAndReconcileExtraction } from '@/services/ai/receiptParser';
 import { parseAndValidateAiJson } from '@/services/ai/receiptSchemas';
 import type { Category, Wallet } from '@/types/models';
+
+jest.mock('react-native', () => ({
+  Platform: { OS: 'ios' },
+}));
+jest.mock('expo-file-system', () => ({
+  Directory: jest.fn(),
+  File: jest.fn(),
+  Paths: { document: '' },
+}));
+jest.mock('expo-crypto', () => ({
+  CryptoDigestAlgorithm: { SHA256: 'SHA256' },
+  digestStringAsync: jest.fn(),
+}));
+jest.mock('expo-image-manipulator', () => ({
+  SaveFormat: { JPEG: 'jpeg' },
+  manipulateAsync: jest.fn(),
+}));
 
 const TEST_CATEGORIES: Category[] = DEFAULT_CATEGORIES.map((c) => ({
   ...c,
@@ -802,5 +820,159 @@ Date: 2026-12-22
       },
     });
     expect(res.totalMinor).toBe(12000);
+  });
+
+  test('fixes all 5 BIR handwritten Cash Invoice bugs deterministically and with buggy 0.5B LLM output', () => {
+    const birInvoice = `
+LECHON MANOK
+SANDRA MASA K. LABRADOR - Prop.
+VAT Reg.TIN: 148-281-194-00000
+National Highway, Kalawag III, Isulan,
+Sultan Kudarat, Philippines
+CASH INVOICE
+DATE: 12 / 12 20 26
+SOLD TO: PAHATUD
+Registered Name: ISULAN
+Item Description/ Nature of Service
+Quantity Unit Price Amount
+TOTAL SALES (VAT INCLUSIVE) 223.20
+Less: VAT 16.80
+TOTAL AMOUNT DUE 250
+BIR ATP No. 109AU20260000003734
+Date Issued: 7-08-26
+NR PRINTING PRESS, Tacurong City
+Date of Accreditation: 1-19-2024
+`;
+    const detRes = analyze(birInvoice, { scanMode: 'auto' });
+    expect(detRes.merchantName).toBe('LECHON MANOK');
+    expect(detRes.totalMinor).toBe(25000);
+    expect(detRes.transactionDate).toBe('2026-12-12');
+    expect(detRes.transactionType).toBe('expense');
+    expect(detRes.documentType).toBe('invoice');
+    expect(detRes.suggestedCategoryName).toBe('Food');
+    expect(detRes.taxMinor).toBe(1680);
+    expect(detRes.items).toHaveLength(0);
+
+    // Simulate the exact buggy 0.5B LLM output seen in real-world testing
+    const validatedAi = parseAndValidateAiJson(
+      JSON.stringify({
+        document_type: 'income_receipt',
+        merchant: 'Sultan Kudarat, Philippines',
+        transaction_type: 'income',
+        transaction_date: '2026-07-08',
+        currency: 'PHP',
+        total: 16.8,
+        items: [
+          { name: 'Revolbered Name', quantity: 1, total: 250 },
+          { name: 'Item Description', quantity: 1, total: 250 },
+          { name: 'Item Description', quantity: 1, total: 250 },
+          { name: 'Item Description', quantity: 1, total: 250 },
+          { name: 'Item Description', quantity: 1, total: 250 },
+          { name: 'Item Description', quantity: 1, total: 250 },
+          { name: 'Item Description', quantity: 1, total: 250 },
+        ],
+      })
+    );
+    expect(validatedAi.ok).toBe(true);
+    if (validatedAi.ok) {
+      expect(validatedAi.data.items).toHaveLength(0);
+      const llmRes = analyze(birInvoice, { scanMode: 'auto', aiOutput: validatedAi.data });
+      expect(llmRes.merchantName).toBe('LECHON MANOK');
+      expect(llmRes.totalMinor).toBe(25000);
+      expect(llmRes.transactionDate).toBe('2026-12-12');
+      expect(llmRes.transactionType).toBe('expense');
+      expect(llmRes.documentType).toBe('invoice');
+      expect(llmRes.suggestedCategoryName).toBe('Food');
+      expect(llmRes.items).toHaveLength(0);
+    }
+  });
+
+  test('reads split-line bare integer TOTAL AMOUNT DUE without confusing Less: VAT', () => {
+    const receipt = `
+LECHON MANOK
+CASH INVOICE
+VAT Reg.TIN: 148-281-194-00000
+DATE: 12 / 12 20 26
+Less: VAT
+16.80
+TOTAL AMOUNT DUE
+250
+`;
+    const res = analyze(receipt, { scanMode: 'auto' });
+    expect(res.totalMinor).toBe(25000);
+    expect(res.taxMinor).toBe(1680);
+    expect(res.transactionType).toBe('expense');
+    expect(res.transactionDate).toBe('2026-12-12');
+  });
+
+  test('ignores BIR permit footer dates when handwritten top date is missing', () => {
+    const receipt = `
+LOCAL BAKERY
+CASH INVOICE
+VAT Reg.TIN: 148-281-194-00000
+TOTAL AMOUNT DUE 180
+BIR ATP No. 109AU20260000003734
+Date Issued: 7-08-26
+Date of Accreditation: 1-19-2024
+`;
+    const res = analyze(receipt, {
+      scanMode: 'auto',
+      aiOutput: {
+        document_type: 'income_receipt',
+        merchant: 'Sultan Kudarat, Philippines',
+        transaction_type: 'unknown',
+        transaction_date: '2026-07-08',
+        currency: 'PHP',
+        subtotal_minor: null,
+        discount_minor: null,
+        tax_minor: null,
+        total_minor: 18000,
+        payment_method: null,
+        items: [],
+        suggested_category: null,
+        notes: null,
+        missing_fields: [],
+        warnings: [],
+      },
+    });
+    expect(res.transactionDate).toBeNull();
+    expect(res.merchantName).toBe('LOCAL BAKERY');
+    expect(res.totalMinor).toBe(18000);
+    expect(res.documentType).toBe('invoice');
+    expect(res.transactionType).toBe('expense');
+  });
+
+  test('computeSafeResizeDimensions safely handles any receipt image size and aspect ratio', () => {
+    // Tiny, square, and standard images stay untouched (never upscaled)
+    expect(computeSafeResizeDimensions(240, 320)).toBeNull();
+    expect(computeSafeResizeDimensions(1000, 1000)).toBeNull();
+    expect(computeSafeResizeDimensions(1200, 1600)).toBeNull();
+    // Missing/invalid dimensions return null cleanly
+    expect(computeSafeResizeDimensions(0, 0)).toBeNull();
+    expect(computeSafeResizeDimensions(-10, 500)).toBeNull();
+
+    // 48MP & 108MP phone photos downscale proportionally within 10MP & 2400px width
+    const mp48 = computeSafeResizeDimensions(6000, 8000);
+    expect(mp48).not.toBeNull();
+    expect(mp48!.width).toBeLessThanOrEqual(2400);
+    expect(mp48!.width * mp48!.height).toBeLessThanOrEqual(10_000_000);
+    expect(Math.abs(mp48!.height / mp48!.width - 8000 / 6000)).toBeLessThan(0.01);
+
+    const mp108 = computeSafeResizeDimensions(9000, 12000);
+    expect(mp108).not.toBeNull();
+    expect(mp108!.width).toBeLessThanOrEqual(2400);
+    expect(mp108!.width * mp108!.height).toBeLessThanOrEqual(10_000_000);
+
+    // Ultra-tall stitched receipt preserves aspect ratio within 6400px height
+    const ultraTall = computeSafeResizeDimensions(1080, 9000);
+    expect(ultraTall).not.toBeNull();
+    expect(ultraTall!.height).toBeLessThanOrEqual(6400);
+    expect(Math.abs(ultraTall!.height / ultraTall!.width - 9000 / 1080)).toBeLessThan(0.02);
+
+    // Ultra-wide invoice downscales cleanly within 2400px width
+    const ultraWide = computeSafeResizeDimensions(5000, 900);
+    expect(ultraWide).not.toBeNull();
+    expect(ultraWide!.width).toBeLessThanOrEqual(2400);
+    expect(Math.abs(ultraWide!.width / ultraWide!.height - 5000 / 900)).toBeLessThan(0.02);
   });
 });

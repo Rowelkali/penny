@@ -684,8 +684,12 @@ function buildExtractionPrompt(
   return [
     'You are Penny AI, a strict offline receipt JSON extractor.',
     'Return ONLY valid JSON matching the schema below. Never invent missing values — use null.',
-    'Always target the FINAL TOTAL DUE / GRAND TOTAL / AMOUNT PAID / CASH TOTAL — never confuse subtotal, VAT/GST, savings/discount, cash tendered, or change with total.',
+    'Always target the FINAL TOTAL DUE / GRAND TOTAL / AMOUNT PAID / CASH TOTAL — never confuse subtotal, VAT/GST, Less: VAT, savings/discount, cash tendered, or change with total.',
     'Use printed DECIMAL numbers exactly as shown on the receipt (e.g., 275.00, NOT 27500). If the printed total is missing, compute total = sum(items total) - discount + exclusive tax.',
+    'Never copy blank form column headers (Item Description, Nature of Service, Registered Name, Sold To, Quantity, Unit Price, Amount) as items, and NEVER repeat the same item in a loop; if handwritten items are unreadable, return "items": [].',
+    'Ignore BIR printer permit footer dates (Date Issued, Date of Accreditation, Valid Until); extract only the transaction DATE near the top.',
+    'Use the business/store name at the top as merchant, NEVER the city, province, or country line (e.g., Sultan Kudarat, Philippines).',
+    'A Cash Invoice, Sales Invoice, or Official Receipt from a store is an expense (document_type: "invoice" or "expense_receipt", transaction_type: "expense"), NOT "income_receipt".',
     `Scan mode: ${scanMode}. App currency: ${preferredCurrency}.`,
     `Categories: ${catNames}.`,
     'Schema: {"document_type":"expense_receipt|income_receipt|invoice|payment_confirmation|utility_bill|unknown","merchant":string|null,"transaction_type":"expense|income|unknown","transaction_date":"YYYY-MM-DD"|null,"currency":"PHP"|null,"subtotal":number|null,"discount":number|null,"tax":number|null,"total":number|null,"payment_method":string|null,"items":[{"name":string,"quantity":number,"unit_price":number|null,"total":number,"suggested_category":string|null}],"suggested_category":string|null,"notes":string|null,"missing_fields":string[],"warnings":string[]}',
